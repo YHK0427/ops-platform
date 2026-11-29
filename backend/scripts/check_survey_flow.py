@@ -4,6 +4,7 @@
 
 블록마다 async 함수 하나 — main() 이 순서대로 부른다. 다음 작업들이 블록을 덧붙인다.
 1) 테이블 제약: 실명 응답 중복 / 상점 활성 중복 / 참여 기록 중복
+2) 명단 snapshot: TEAM 세션 팀원·후보
 """
 import asyncio
 import secrets
@@ -12,7 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.database import AsyncSessionLocal
-from app.models import Cohort, Member, Survey, SurveyParticipation, SurveyResponse, SurveyReward
+from app.models import Cohort, Member, Session, Survey, Team, TeamMember, SurveyParticipation, SurveyResponse, SurveyReward
 
 
 async def _expect_integrity_error(db, obj, label):
@@ -76,6 +77,39 @@ async def block_tables(db, cohort_id, member_id):
     return survey
 
 
+async def block_roster(db, cohort_id):
+    from app.services.survey_answers import RespondentCtx
+    from app.services.survey_roster import build_snapshot, candidates_for, team_of
+
+    row = (await db.execute(
+        select(Team.session_id, Session.cohort_id).join(Session, Session.id == Team.session_id)
+        .join(TeamMember, TeamMember.team_id == Team.id).order_by(Session.id.desc()).limit(1))).first()
+    if row is None:
+        print("  SKIP 팀이 있는 세션 없음")
+        return
+    sid, cohort_id = row  # 팀이 있는 가장 최근 세션의 기수
+    schema = {"pages": [{"id": "p1", "questions": [
+        {"id": "q_team", "type": "people", "config": {"source": "SAME_TEAM", "session_id": sid, "exclude_self": True}},
+        {"id": "q_all", "type": "people", "config": {"source": "COHORT"}},
+        {"id": "q_staff", "type": "people", "config": {"source": "STAFF"}}]}]}
+    survey = Survey(cohort_id=cohort_id, title="__check_survey__", public_token=secrets.token_urlsafe(32), schema=schema)
+    db.add(survey)
+    await db.flush()
+    snap = await build_snapshot(db, survey)
+    assert snap["teams"], "teams 비어 있음"
+    assert all(isinstance(k, str) for k in snap["teams"]), "JSON 키는 문자열"
+    assert snap["audience"]["user_ids"] == [] and snap["audience"]["member_ids"], "SAME_TEAM → 팀원 전원"
+    allm = {m for ms in snap["teams"].values() for m in ms}
+    assert set(snap["candidates"]["q_team"]) == allm
+    assert set(snap["candidates"]["q_all"]) >= set(), snap["candidates"]["q_all"]
+    for tid, ms in snap["teams"].items():
+        for m in ms:
+            assert team_of(snap, m) == int(tid)
+            got = candidates_for(snap, schema["pages"][0]["questions"][0], RespondentCtx(kind="MEMBER", member_id=m, team_id=int(tid)))
+            assert got == [x for x in ms if x != m], (m, got)
+    print(f"  OK  세션 {sid}: 팀 {len(snap['teams'])}개, 팀원 {len(allm)}명, 활성 멤버 {len(snap['candidates']['q_all'])}명, staff {len(snap['candidates']['q_staff'])}명")
+
+
 async def main():
     async with AsyncSessionLocal() as db:
         cohort_id = (await db.execute(select(Cohort.id).order_by(Cohort.id.desc()))).scalars().first()
@@ -84,6 +118,8 @@ async def main():
         try:
             print("[1] 테이블 제약")
             await block_tables(db, cohort_id, member_id)
+            print("[2] 명단 snapshot")
+            await block_roster(db, cohort_id)
         finally:
             await db.rollback()  # 위 블록이 만든 행은 전부 버린다
         # rollback 으로 안 지워지는 것 방지: 남은 흔적 확인

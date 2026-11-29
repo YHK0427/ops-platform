@@ -1,0 +1,96 @@
+"""설문 명단 고정(snapshot)과 응답자별 후보 계산."""
+from sqlalchemy import select
+
+from app.models import Attendance, Member, Team, TeamMember, User
+from app.services.survey_answers import RespondentCtx
+from app.services.survey_schema import iter_questions
+
+ATTEND_STATUSES = ("PRESENT", "LATE_UNDER10", "LATE_OVER10", "EARLY_LEAVE", "PENDING")
+
+
+def _people_cfg(q):
+    cfg = q.get("config") or {}
+    if q.get("type") == "people":
+        return cfg
+    if q.get("type") == "rank":
+        return cfg.get("people_source")
+    return None
+
+
+async def _ids(db, stmt):
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def build_snapshot(db, survey) -> dict:
+    cohort = survey.cohort_id
+    members = lambda: select(Member.id).where(Member.cohort_id == cohort, Member.is_active.is_(True)).order_by(Member.id)
+    staff = lambda: select(User.id).where(
+        User.cohort_id == cohort, User.is_active.is_(True), User.role != "scoring_only").order_by(User.id)
+
+    async def team_map(session_id):
+        rows = (await db.execute(
+            select(TeamMember.team_id, TeamMember.member_id)
+            .join(Team, Team.id == TeamMember.team_id)
+            .where(Team.session_id == session_id).order_by(TeamMember.team_id, TeamMember.member_id))).all()
+        out = {}
+        for t, m in rows:
+            out.setdefault(str(t), []).append(m)
+        return out
+
+    cache = {}  # (source, session_id) -> ids
+    teams = None
+    cands = {}
+    for _, q in iter_questions(survey.schema or {}):
+        cfg = _people_cfg(q)
+        if not cfg:
+            continue
+        src, sid = cfg.get("source"), cfg.get("session_id")
+        key = (src, sid)
+        if key not in cache:
+            if src == "COHORT":
+                cache[key] = await _ids(db, members())
+            elif src == "STAFF":
+                cache[key] = await _ids(db, staff())
+            elif src == "ATTENDEES":
+                cache[key] = await _ids(db, members().where(Member.id.in_(
+                    select(Attendance.member_id).where(Attendance.session_id == sid, Attendance.status.in_(ATTEND_STATUSES)))))
+            elif src == "SAME_TEAM":
+                tm = await team_map(sid)
+                cache[key] = [m for ms in tm.values() for m in ms]
+                if teams is None:
+                    teams = tm
+            else:  # PICK
+                cache[key] = list(cfg.get("pick_ids") or [])
+        ids = cache[key]
+        if src == "PICK":
+            ids = list(cfg.get("pick_ids") or [])
+        ex = set(cfg.get("exclude_ids") or [])
+        cands[q["id"]] = [i for i in ids if i not in ex]
+
+    if teams is not None:
+        aud = {"member_ids": sorted({m for ms in teams.values() for m in ms}), "user_ids": []}
+    elif survey.audience == "SELECTED":
+        aud = {"member_ids": list(survey.audience_member_ids or []), "user_ids": list(survey.audience_user_ids or [])}
+    elif survey.audience == "ANYONE":
+        aud = {"member_ids": [], "user_ids": []}
+    else:
+        aud = {"member_ids": await _ids(db, members()),
+               "user_ids": await _ids(db, staff()) if survey.audience == "MEMBERS_STAFF" else []}
+    return {"audience": aud, "teams": teams, "candidates": cands}
+
+
+def team_of(snapshot, member_id):
+    for tid, ms in (snapshot.get("teams") or {}).items():
+        if member_id in ms:
+            return int(tid)
+    return None
+
+
+def candidates_for(snapshot: dict, question: dict, ctx: RespondentCtx, inactive_ids=frozenset()) -> list[int]:
+    cfg = _people_cfg(question) or {}
+    ids = snapshot["candidates"].get(question["id"], [])
+    if cfg.get("source") == "SAME_TEAM":
+        mates = set((snapshot.get("teams") or {}).get(str(ctx.team_id), []))
+        ids = [i for i in ids if i in mates]
+    me = ctx.user_id if cfg.get("source") == "STAFF" else ctx.member_id
+    return [i for i in ids if i not in inactive_ids and not (cfg.get("exclude_self") and i == me)]
