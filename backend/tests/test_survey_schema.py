@@ -118,3 +118,21 @@ def test_walk_path_empty():
 
 def test_scale_none_bound_does_not_raise():
     assert validate_schema({"pages": [page("p_aa", [q("q_aa", "scale", min=None, max=3)])]}) == []
+
+
+def test_unhashable_next_type_returns_error():
+    assert validate_schema({"pages": [page("p_aa", [], {"type": ["page"]})]})
+
+
+def test_page_missing_id_returns_error():
+    s = {"pages": [{"id": "p_aa", "questions": []}, {"questions": []}]}
+    errs = validate_schema(s)
+    assert errs and all(isinstance(e, str) for e in errs)
+
+
+def test_walk_path_ignores_non_str_goto():
+    o = [{"id": "o_aa", "label": "l", "goto": ["p_bb"]}]
+    s = {"pages": [page("p_aa", [q("q_aa", "single", options=o)]), page("p_bb", [])]}
+    assert walk_path(s, {"q_aa": {"option": "o_aa"}}) == ["p_aa", "p_bb"]
+    s = {"pages": [page("p_aa", [], {"type": "page", "page_id": ["x"]})]}
+    assert walk_path(s, {}) == ["p_aa"]

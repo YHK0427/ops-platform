@@ -35,7 +35,7 @@ def _next_of(pages, i):
         return nxt.get("page_id")
     if nxt.get("type") == "submit":
         return "submit"
-    return pages[i + 1]["id"] if i + 1 < len(pages) else "submit"
+    return pages[i + 1].get("id") if i + 1 < len(pages) else "submit"
 
 
 def _page_targets(pages, i):
@@ -96,7 +96,7 @@ def validate_schema(schema):
     for p in pages:
         check_id(p.get("id"), "p")
         nxt = p.get("next") or {}
-        if nxt.get("type", "next") not in _NEXT_TYPES:
+        if not isinstance(nxt.get("type", "next"), str) or nxt.get("type", "next") not in _NEXT_TYPES:
             errs.append(f"페이지 next 종류 오류: {p.get('id')!r}")
         elif nxt.get("type") == "page" and not isinstance(nxt.get("page_id"), str):
             errs.append(f"페이지 {p.get('id')!r}의 next에 이동할 page_id가 없습니다.")
@@ -168,16 +168,16 @@ def walk_path(schema, answers):
     pages = schema.get("pages") or []
     if not pages:
         return []
-    by_id = {p["id"]: i for i, p in enumerate(pages)}
+    by_id = {p.get("id"): i for i, p in enumerate(pages)}
     path, cur = [], 0
     while cur is not None and len(path) <= len(pages):
         page = pages[cur]
-        path.append(page["id"])
+        path.append(page.get("id"))
         target = None
         for q, o in _live_gotos(page):  # 마지막 질문의 goto가 우선
-            if o.get("id") == (answers.get(q["id"]) or {}).get("option"):
+            if o.get("id") == (answers.get(q["id"]) or {}).get("option") and isinstance(o["goto"], str):
                 target = o["goto"]
         if target is None:
             target = _next_of(pages, cur)
-        cur = None if target == "submit" else by_id.get(target)
+        cur = by_id.get(target) if isinstance(target, str) and target != "submit" else None
     return path
