@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { SurveyListPanel } from "@/components/survey/SurveyListPanel";
 import { NewSurveyDialog } from "@/components/survey/NewSurveyDialog";
+import { useManageSurveys } from "@/hooks/useSurveys";
+import type { AttachedSurvey, SurveyStatus } from "@/types/survey";
 import api from "@/lib/api";
 import { useMembers } from "@/hooks";
 import RichEditor from "@/components/RichEditor";
@@ -40,7 +42,14 @@ interface Announcement {
     /** 운영진 응답에만 채워진다 — 열람한 인원 / 대상 인원 */
     read_count?: number | null;
     read_total?: number | null;
+    survey_id?: number | null;
+    /** 붙은 설문 요약 — is_target 은 '내(운영진)가 응답 대상인지' */
+    survey?: AttachedSurvey | null;
 }
+
+const SURVEY_STATUS: Record<SurveyStatus, string> = {
+    DRAFT: "작성 중", SCHEDULED: "예약됨", OPEN: "응답 받는 중", PAUSED: "멈춤", CLOSED: "마감",
+};
 
 type Kind = "notice" | "resource";
 const KIND_LABEL: Record<Kind, string> = { notice: "공지", resource: "자료실" };
@@ -355,6 +364,7 @@ function AnnouncementViewModal({
                     )}
                     <div className="pb-4 border-b border-gray-100" />
                     <RichContent html={ann.content} className="mt-4" />
+                    {ann.survey && <AttachedSurveyCard s={ann.survey} />}
                     <div className="mt-4">
                         <p className="text-xs text-gray-400 mb-2">이 공지에 반응 남기기</p>
                         <AnnouncementReactions announcementId={ann.id} reactions={ann.reactions || {}} myReactions={ann.my_reactions || []} admin />
@@ -376,6 +386,52 @@ function AnnouncementViewModal({
                 </div>
             </div>
         </div>
+    );
+}
+
+/** 공지에 붙은 설문 (운영진 보기) — 편집으로 가거나, 내가 대상이면 응답 */
+function AttachedSurveyCard({ s }: { s: AttachedSurvey }) {
+    const navigate = useNavigate();
+    if (s.deleted) {
+        return <div className="mt-4 rounded-xl border border-dashed border-gray-300 px-4 py-3 text-sm text-gray-500">삭제된 설문이에요</div>;
+    }
+    return (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-violet-200 bg-violet-50/60 px-4 py-3">
+            <div className="min-w-0">
+                <p className="text-xs font-semibold text-violet-700">붙인 설문 · {SURVEY_STATUS[s.status]}</p>
+                <p className="font-semibold text-gray-900 break-words">{s.title || "(제목 없음)"}</p>
+                <p className="text-xs text-gray-500">
+                    질문 {s.question_count}개 · {s.question_count === 1 ? "기수원은 공지 안에서 바로 답해요" : "기수원은 '설문 열기'로 들어가요"}
+                </p>
+            </div>
+            <div className="flex gap-1.5">
+                {s.is_target && (
+                    <button onClick={() => navigate(`/surveys/${s.id}/answer`)}
+                        className="px-3 py-1.5 rounded-lg text-sm font-semibold bg-[var(--color-accent)] text-white hover:opacity-90">응답하기</button>
+                )}
+                <button onClick={() => navigate(`/surveys/${s.id}/edit`)}
+                    className="px-3 py-1.5 rounded-lg text-sm font-medium border border-gray-300 text-gray-700 hover:bg-gray-50">설문 보기</button>
+            </div>
+        </div>
+    );
+}
+
+/** 공지에 설문 붙이기 — 휴지통 뺀 이 기수 설문 */
+function SurveyAttachPicker({ value, onChange }: { value: number | null; onChange: (id: number | null) => void }) {
+    const { data: surveys = [] } = useManageSurveys();
+    return (
+        <label className="flex flex-wrap items-center gap-2 shrink-0">
+            <span className="text-sm text-gray-500 shrink-0">설문 붙이기</span>
+            <select value={value ?? ""} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}
+                className="min-w-0 max-w-full flex-1 sm:flex-none sm:w-80 h-9 rounded-lg border border-gray-300 bg-white px-2 text-sm">
+                <option value="">붙이지 않음</option>
+                {surveys.map((sv) => (
+                    <option key={sv.id} value={sv.id}>{sv.title || "(제목 없음)"} · {SURVEY_STATUS[sv.status]}</option>
+                ))}
+                {value !== null && !surveys.some((sv) => sv.id === value) && <option value={value}>삭제된 설문</option>}
+            </select>
+            <span className="text-[11px] text-gray-400 basis-full">질문이 1개면 기수원이 공지 안에서 바로 답해요. 대상·마감은 설문 설정을 따라요.</span>
+        </label>
     );
 }
 
@@ -557,6 +613,7 @@ function AnnouncementModal({
     const [target, setTarget] = useState<Target>(initial?.target || "members");
     const [memberIds, setMemberIds] = useState<number[]>(initial?.target_member_ids || []);
     const [tags, setTags] = useState<string[]>(initial?.tags || []);
+    const [surveyId, setSurveyId] = useState<number | null>(initial?.survey_id ?? null);
     const [push, setPush] = useState(true);
     const [saving, setSaving] = useState(false);
     const isEdit = !!initial;
@@ -602,6 +659,7 @@ function AnnouncementModal({
                 target_member_ids: target === "select" ? memberIds : null,
                 tags,
                 push,
+                survey_id: surveyId,
             };
             if (isEdit) {
                 await api.patch(`/notifications/manage/announcements/${initial!.id}`, body);
@@ -673,6 +731,7 @@ function AnnouncementModal({
                     </div>
                     <TagInput tags={tags} setTags={setTags} />
                     <TargetPicker target={target} setTarget={setTarget} memberIds={memberIds} setMemberIds={setMemberIds} />
+                    <SurveyAttachPicker value={surveyId} onChange={setSurveyId} />
                     <label className="flex items-center gap-2 text-sm text-gray-700 cursor-pointer shrink-0">
                         <input type="checkbox" checked={push} onChange={(e) => setPush(e.target.checked)} className="w-4 h-4 accent-[var(--color-accent)]" />
                         {isEdit ? "수정했다고 푸시 알림 보내기" : "작성과 동시에 푸시 알림 보내기"}

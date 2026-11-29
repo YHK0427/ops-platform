@@ -184,6 +184,9 @@ export interface MySurveyItem {
     status: SurveyStatus;
     closes_at: string | null;
     answered: boolean;
+    anonymity: Anonymity;
+    allow_edit: boolean;
+    question_count: number;
 }
 export interface MySurveyList {
     pending: MySurveyItem[];
@@ -221,7 +224,20 @@ export interface RespondentSurvey {
     name_required?: boolean;   // 공개 링크 전용
 }
 /** 공개 링크인데 로그인이 필요한 설문 */
-export interface PublicLoginRequired { login_required: true; title: string }
+export interface PublicLoginRequired { login_required: true; id: number; title: string }
+
+/** 공지에 붙은 설문 요약 (공지 상세·운영진 공지 목록) */
+export interface AttachedSurvey {
+    id: number;
+    title: string;
+    status: SurveyStatus;
+    closes_at: string | null;
+    deleted: boolean;
+    question_count: number;
+    single_question: SurveyQuestion | null;
+    /** 지금 응답을 받는 중(또는 마감)이고 내가 대상인지 */
+    is_target: boolean;
+}
 
 /** 제출 422 본문 */
 export interface SubmitErrors { missing: string[]; invalid: Record<string, string> }

@@ -52,6 +52,7 @@ const LiveFeedbackManagement = lazyPreload(() => import("@/pages/LiveFeedbackMan
 const LiveFeedbackPresent = lazyPreload(() => import("@/pages/LiveFeedbackPresent"));
 const Announcements = lazyPreload(() => import("@/pages/Announcements"));
 const SurveyEditor = lazyPreload(() => import("@/pages/SurveyEditor"));
+const SurveyResults = lazyPreload(() => import("@/pages/SurveyResults"));
 const ScoringManagement = lazyPreload(() => import("@/pages/ScoringManagement"));
 const ScoringRoundDetail = lazyPreload(() => import("@/pages/ScoringRoundDetail"));
 
@@ -72,6 +73,9 @@ const MemberFeedbackBoard = lazyPreload(() => import("@/pages/member/MemberFeedb
 const MemberFeedbackList = lazyPreload(() => import("@/pages/member/MemberFeedbackList"));
 const MemberAnnouncements = lazyPreload(() => import("@/pages/member/MemberAnnouncements"));
 const MemberAnnouncementDetail = lazyPreload(() => import("@/pages/member/MemberAnnouncementDetail"));
+const MemberSurvey = lazyPreload(() => import("@/pages/member/MemberSurvey"));
+const StaffSurveyAnswer = lazyPreload(() => import("@/pages/member/MemberSurvey").then((m) => ({ default: m.StaffSurveyAnswer })));
+const PublicSurvey = lazyPreload(() => import("@/pages/PublicSurvey"));
 const DevFeedback = lazyPreload(() => import("@/pages/DevFeedback"));
 
 // ── 화면 조각 미리 받기 ─────────────────────────────────────────────────
@@ -81,7 +85,7 @@ const DevFeedback = lazyPreload(() => import("@/pages/DevFeedback"));
 // 실행까지 해서, 넣어두면 첫 화면 직후 메인 스레드를 잡아먹었다(Lighthouse TBT 80ms → 350ms).
 const MEMBER_PAGES = [
   MemberLayout, MemberHome, MemberAnnouncements, MemberAnnouncementDetail, MemberReports,
-  MemberFeedbackList, MemberFeedbackBoard, MemberLedger, MemberAttendance, MemberVote,
+  MemberFeedbackList, MemberFeedbackBoard, MemberLedger, MemberAttendance, MemberVote, MemberSurvey,
 ];
 const OPS_PAGES = [
   Dashboard, SessionList, Members, MemberDetail, Ledger, Treasury, Announcements, SessionLayout, PrepTab, OpsTab,
@@ -140,7 +144,11 @@ function MemberGuard() {
   useEffect(() => { if (member) whenIdle(() => preloadAll(MEMBER_PAGES)); }, [member]);
 
   if (isLoading) return <LoadingFallback />;
-  if (!member) return <Navigate to="/login" replace />;
+  if (!member) {
+    // 설문 푸시는 운영진에게도 /member/surveys/:id 로 간다 — 운영진 로그인이면 운영진 응답 화면으로
+    const sv = window.location.pathname.match(/^\/member\/surveys\/(\d+)$/);
+    return <Navigate to={sv && getToken() ? `/surveys/${sv[1]}/answer` : "/login"} replace />;
+  }
   return <Outlet />;
 }
 
@@ -246,6 +254,8 @@ export default function App() {
                   가드 안에 들어가면 외부 심사위원이 로그인 화면으로 튕긴다. */}
               <Route path="/s/:publicToken" element={<PublicScoringForm />} />
               <Route path="/s/:publicToken/feedback" element={<PublicScoringForm feedbackOnly />} />
+              {/* 설문 공개 링크 — 계정 없이 답하거나, 로그인돼 있으면 계정 응답 화면으로 */}
+              <Route path="/f/:token" element={<PublicSurvey />} />
               {/* 운영진 '기수 화면 보기' 새 탭 — 토큰을 받아 이 탭에만 저장하고 /member 로 */}
               <Route path="/member-preview" element={<MemberPreviewBoot />} />
 
@@ -273,6 +283,7 @@ export default function App() {
                     <Route path="vote" element={<MemberVote />} />
                   </Route>
                   {/* 전체화면 (탭 없음) */}
+                  <Route path="surveys/:id" element={<MemberSurvey />} />
                   <Route path="eval/:roundId" element={<SelfEvalForm />} />
                   <Route path="eval/:roundId/complete" element={<EvalComplete />} />
                   <Route path="eval/:roundId/result" element={<MemberResult />} />
@@ -314,6 +325,8 @@ export default function App() {
                 </Route>
                 {/* 설문 편집 — 목차·편집·미리보기 3단이라 사이드바 없이 전체 화면 (기수 선택 게이트는 그대로) */}
                 <Route path="/surveys/:id/edit" element={<CohortGate><SurveyEditor /></CohortGate>} />
+                <Route path="/surveys/:id/answer" element={<StaffSurveyAnswer />} />
+                <Route path="/surveys/:id/results" element={<CohortGate><SurveyResults /></CohortGate>} />
                 {/* Audience eval form — full-screen (no sidebar) */}
                 <Route path="/eval/:roundId/audience" element={<EvalAudienceForm />} />
                 {/* 실시간 피드백 발표용 전체화면 (no sidebar) */}

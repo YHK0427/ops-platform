@@ -203,20 +203,25 @@ export function useMySurveys() {
     });
 }
 
-export function useMySurvey(id: number | undefined) {
+/** staff: 운영진 계정으로 응답 (같은 /surveys/me API, 토큰만 다르다) */
+const respondentApi = (staff?: boolean) => (staff ? api : memberApi);
+
+export function useMySurvey(id: number | undefined, staff = false) {
     return useQuery({
-        queryKey: surveyKeys.mineOne(id ?? 0),
+        queryKey: [...surveyKeys.mineOne(id ?? 0), staff ? "staff" : "member"],
         enabled: !!id,
-        queryFn: async () => (await memberApi.get<RespondentSurvey>(`/surveys/me/${id}`)).data,
+        // 없는 설문(404)·대상 아님(403)은 다시 해도 같다
+        retry: (n, e) => n < 2 && !(isAxiosError(e) && (e.response?.status ?? 500) < 500),
+        queryFn: async () => (await respondentApi(staff).get<RespondentSurvey>(`/surveys/me/${id}`)).data,
     });
 }
 
 /** 제출·수정 (PUT). 422({missing, invalid}) 는 호출한 쪽이 error 로 받아 화면에 표시 — submitErrors() 참고 */
-export function useSubmitResponse(id: number) {
+export function useSubmitResponse(id: number, staff = false) {
     const qc = useQueryClient();
     return useMutation({
         mutationFn: async (answers: Answers) =>
-            (await memberApi.put<{ ok: true; confirm_message: string }>(`/surveys/me/${id}/response`, { answers })).data,
+            (await respondentApi(staff).put<{ ok: true; confirm_message: string }>(`/surveys/me/${id}/response`, { answers })).data,
         onSuccess: () => qc.invalidateQueries({ queryKey: surveyKeys.mine() }),
     });
 }
@@ -228,11 +233,11 @@ export function submitErrors(e: unknown): { missing: string[]; invalid: Record<s
 }
 
 /** 첨부 올리기 (제출 전). 응답자 화면의 SurveyFileContext 로 파일 질문에 넘겨준다. */
-export async function uploadSurveyFile(id: number, questionId: string, file: File) {
+export async function uploadSurveyFile(id: number, questionId: string, file: File, staff = false) {
     const fd = new FormData();
     fd.append("question_id", questionId);
     fd.append("file", file);
-    return (await memberApi.post<{ id: string; name: string; size: number }>(`/surveys/me/${id}/files`, fd, {
+    return (await respondentApi(staff).post<{ id: string; name: string; size: number }>(`/surveys/me/${id}/files`, fd, {
         headers: { "Content-Type": "multipart/form-data" }, timeout: 0,
     })).data;
 }

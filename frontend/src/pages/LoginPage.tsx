@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import axios from "axios";
 import { useAuth } from "@/context/AuthContext";
 import { setMemberToken } from "@/lib/memberApi";
@@ -14,6 +14,9 @@ interface CohortChoice {
 export default function LoginPage() {
     const { login, verifyTotp, totpPending, cancelTotp } = useAuth();
     const navigate = useNavigate();
+    // 설문 링크(/f/…)에서 로그인하러 왔으면 끝나고 그 링크로 돌아간다 — 다른 주소는 받지 않는다
+    const next = useSearchParams()[0].get("next");
+    const back = next && /^\/f\/[\w-]+$/.test(next) ? next : null;
     const [username, setUsername] = useState("");
     const [password, setPassword] = useState("");
     const [totpCode, setTotpCode] = useState("");
@@ -41,7 +44,7 @@ export default function LoginPage() {
             }
             setMemberToken(data.access_token!, remember);
             // 전체 네비게이션 → MemberAuthProvider가 토큰을 읽어 마운트
-            window.location.href = "/member";
+            window.location.href = back ?? "/member";
             return;
         } catch {
             // 기수 계정이 아니거나 비번 불일치 → 운영진 로그인 시도
@@ -54,7 +57,7 @@ export default function LoginPage() {
             return;
         }
         if (!result.needsTotp) {
-            navigate("/dashboard", { replace: true });
+            navigate(back ?? "/dashboard", { replace: true });
         }
         // needsTotp이면 AuthContext가 totpPending 설정 → TOTP 단계로 전환
     };
@@ -95,7 +98,7 @@ export default function LoginPage() {
         setLoading(true);
         try {
             await verifyTotp(totpCode);
-            navigate("/dashboard", { replace: true });
+            navigate(back ?? "/dashboard", { replace: true });
         } catch {
             setError("OTP 코드가 올바르지 않습니다.");
         } finally {

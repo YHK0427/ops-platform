@@ -1,11 +1,13 @@
 import { useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
-import { BarChart3, Wallet, ChevronRight, MessageSquareHeart, Megaphone, CalendarCheck, Vote } from "lucide-react";
+import { BarChart3, Wallet, ChevronRight, MessageSquareHeart, Megaphone, CalendarCheck, Vote, ClipboardCheck } from "lucide-react";
 import { useMySummary } from "@/hooks/useMemberLedger";
 import { useOpenFeedbackBoard } from "@/hooks/useLiveFeedback";
 import { useUnreadAnnouncements } from "@/hooks/useMemberAnnouncements";
 import { HoldSplash } from "@/lib/bootSplash";
 import { useMemberOpenVotes } from "@/hooks/useSessionVotes";
+import { useMySurveys } from "@/hooks/useSurveys";
+import { closeLabel, closesSoon } from "@/components/survey/answer/SurveyAnswerFlow";
 
 export default function MemberHome() {
     const navigate = useNavigate();
@@ -13,6 +15,11 @@ export default function MemberHome() {
     const { data: openBoard } = useOpenFeedbackBoard();
     const { unread, unreadCount } = useUnreadAnnouncements();
     const { data: openVotes } = useMemberOpenVotes();
+    const { data: surveys } = useMySurveys();
+    // 배너 = 지금 응답 받는 중인 것만 (멈춤 제외 — 서버 pending_count 와 같은 기준)
+    // 마감 가까운 것부터 (마감 없는 건 뒤로)
+    const liveSurveys = (surveys?.pending ?? []).filter((s) => s.status === "OPEN")
+        .sort((a, b) => (a.closes_at ?? "9999").localeCompare(b.closes_at ?? "9999"));
     const vote = openVotes?.[0];
     const voteDone = !!vote && Object.keys(vote.candidates).every((c) => vote.my[c as keyof typeof vote.my]);
 
@@ -21,7 +28,7 @@ export default function MemberHome() {
             to: "/member/announcements",
             icon: Megaphone,
             title: "공지사항",
-            desc: "운영진 공지 확인",
+            desc: "공지 · 자료 · 설문",
             color: "from-rose-500 to-pink-600",
         },
         {
@@ -90,6 +97,34 @@ export default function MemberHome() {
                         </p>
                     </div>
                     <ChevronRight className="w-5 h-5 text-violet-300 shrink-0" />
+                </motion.button>
+            )}
+            {/* 응답할 설문 — 있을 때만. 마감 24시간 안이면 마감 시각이 빨갛게 */}
+            {liveSurveys.length > 0 && (
+                <motion.button
+                    initial={{ opacity: 0, scale: 0.97 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    whileTap={{ scale: 0.98 }}
+                    onClick={() => navigate("/member/announcements?tab=survey")}
+                    className="w-full flex items-start gap-3 rounded-2xl border border-violet-200 bg-violet-50 p-4 shadow-sm text-left"
+                >
+                    <div className="shrink-0 w-10 h-10 rounded-xl bg-violet-600 flex items-center justify-center text-white">
+                        <ClipboardCheck className="w-5 h-5" />
+                    </div>
+                    <div className="flex-1 min-w-0 space-y-1.5">
+                        <p className="text-[15px] font-bold text-violet-800">응답할 설문 {liveSurveys.length}개</p>
+                        {liveSurveys.slice(0, 2).map((s) => (
+                            <p key={s.id} className="flex justify-between gap-2 text-[13px] text-gray-700">
+                                <span className="truncate">{s.title}</span>
+                                {s.closes_at && (
+                                    <span className={`shrink-0 ${closesSoon(s.closes_at) ? "font-bold text-rose-700" : "text-gray-500"}`}>
+                                        {closeLabel(s.closes_at)} 마감
+                                    </span>
+                                )}
+                            </p>
+                        ))}
+                        {liveSurveys.length > 2 && <p className="text-xs text-gray-500">외 {liveSurveys.length - 2}개</p>}
+                    </div>
                 </motion.button>
             )}
             {/* 안 읽은 공지 — 있을 때만. 누르면 공지 목록으로 */}
