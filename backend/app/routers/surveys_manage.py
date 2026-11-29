@@ -2,27 +2,30 @@
 import copy
 import io
 import json
+import os
 import secrets
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.deps import get_current_cohort_id, get_db, require_staff, require_staff_or_viewer, resolve_current_user_row
-from app.models import (Ledger, Member, PushSubscription, Session, Survey, SurveyParticipation, SurveyResponse,
-                        SurveyReward, Team, User)
+from app.models import (Ledger, Member, PushSubscription, Session, Survey, SurveyFile, SurveyParticipation,
+                        SurveyResponse, SurveyReward, Team, User)
 from app.schemas.survey import SurveyCreate, SurveyOut, SurveySave, SurveySettings
 from app.services.merit import apply_merit, revert_ledger
 from app.services.survey_diff import apply_acks, classify
+from app.routers.surveys_me import _DIR as _FILE_DIR, blur_mtime
 from app.services.survey_guard import reset_survey_counters
-from app.services.survey_identity import anon_key
+from app.services.survey_identity import anon_key, kst_midnight
 from app.services.survey_results import aggregate, answer_text, reward_preview, safe_cell
 from app.services.survey_presets import PRESETS
 from app.services.survey_roster import build_snapshot
@@ -33,6 +36,7 @@ router = APIRouter(prefix="/surveys/manage", tags=["surveys-manage"])
 _SETTING_KEYS = [k for k in SurveySettings.model_fields if k not in ("opens_at", "team_session_id")]
 _AUDIENCES = {"MEMBERS_STAFF", "MEMBERS", "ANYONE", "SELECTED"}
 _KST = ZoneInfo("Asia/Seoul")
+_ANON_RANK = {"NAMED": 0, "ANON": 1, "ANON_STRICT": 2}
 
 
 class SurveyOpenError(Exception):
@@ -109,12 +113,15 @@ def _conflict(content, code):
 
 
 def _picked(answers, ref) -> bool:
-    """ref "qid" = 그 질문에 답함, "qid/oid" = 그 선택지를 고름."""
+    """ref "qid" = 그 질문에 답함, "qid/oid" = 그 선택지를 고름 (단일·드롭다운 option, 복수 options, 순위 order — 정확히 같은 ID)."""
     qid, _, oid = ref.partition("/")
     v = (answers or {}).get(qid)
     if v in (None, "", [], {}):
         return False
-    return not oid or oid in json.dumps(v, ensure_ascii=False)
+    if not oid:
+        return True
+    return isinstance(v, dict) and (v.get("option") == oid or oid in (v.get("options") or [])
+                                    or oid in (v.get("order") or []))
 
 
 async def _affected(db, sid, change, total) -> int:
@@ -160,9 +167,9 @@ def _people_cfgs(schema):
             yield q, cfg["people_source"], cfg.get("top_n")
 
 
-async def _validate_open(db, survey) -> list[str]:
+async def _validate_open(db, survey, *, title=True) -> list[str]:
     errs = []
-    if not (survey.title or "").strip():
+    if title and not (survey.title or "").strip():
         errs.append("제목을 입력해주세요.")
     errs += validate_schema(survey.schema or {})
     if survey.audience not in _AUDIENCES:
@@ -198,6 +205,23 @@ async def open_survey(db, survey, *, push: bool, arq_pool) -> list[str]:
     if errs:
         raise SurveyOpenError(errs)
     snap = await build_snapshot(db, survey)
+    warnings, errs = await _check_counts(db, survey, snap)
+    if errs:
+        raise SurveyOpenError(errs)
+    survey.snapshot = snap
+    survey.status = "OPEN"
+    survey.opened_at = _now()
+    survey.closed_at = None
+    if push:
+        try:
+            warnings += await _push_open(db, survey, snap, arq_pool)
+        except Exception:  # 푸시 실패가 열기를 막지 않게
+            warnings.append("알림을 보내지 못했어요.")
+    return warnings
+
+
+async def _check_counts(db, survey, snap) -> tuple[list[str], list[str]]:
+    """snapshot 후보 수 확인 — (경고, 오류). 시작·저장 모두."""
     warnings, errs = [], []
     for q, cfg, n in _people_cfgs(survey.schema):
         src, name = cfg.get("source"), q.get("title") or q.get("id")
@@ -212,18 +236,62 @@ async def open_survey(db, survey, *, push: bool, arq_pool) -> list[str]:
                 warnings.append(f"'{name}': 고를 수 있는 팀원이 없는 팀 — " + ", ".join(names.get(int(t), t) for t in bad))
         elif isinstance(n, int) and len(cands) < n + (excl_self if cfg.get("count_mode", "EXACT") != "MAX" else 0):
             errs.append(f"'{name}': 후보가 {len(cands)}명뿐이라 {n}명을 고를 수 없어요.")
-    if errs:
-        raise SurveyOpenError(errs)
-    survey.snapshot = snap
-    survey.status = "OPEN"
-    survey.opened_at = _now()
-    survey.closed_at = None
-    if push:
-        try:
-            warnings += await _push_open(db, survey, snap, arq_pool)
-        except Exception:  # 푸시 실패가 열기를 막지 않게
-            warnings.append("알림을 보내지 못했어요.")
-    return warnings
+    return warnings, errs
+
+
+async def refresh_snapshot_of(db, s: Survey, total: int) -> None:
+    """시작된 설문의 명단 갱신. 응답 0개 = 통째로 새로. 있으면 대상 명단만 새로 + 새 질문의 후보 추가 —
+    이미 받은 표가 엉키지 않게 기존 팀·기존 질문 후보는 그대로 (팀 설문은 대상도 그 팀 그대로)."""
+    fresh = await build_snapshot(db, s)
+    old = s.snapshot
+    if not total or old is None:
+        s.snapshot = fresh
+        return
+    teams = old.get("teams")
+    s.snapshot = {"audience": old["audience"] if teams else fresh["audience"], "teams": teams,
+                  "candidates": {**fresh["candidates"], **(old.get("candidates") or {})}}
+
+
+async def _strengthen(db, s: Survey, old: str, new: str) -> list[str]:
+    """응답이 있는 설문을 더 익명으로 — 이미 받은 행도 새 규칙대로 바꾼다 (save_survey 트랜잭션, 설문 행 잠금 안).
+    →ANON: anon_key 계산 후 사람 ID·이름·IP 삭제. →ANON_STRICT: participations 만들고 식별값·수정 기록 삭제, 시각은 한국 0시.
+    완전 익명이 된 파일 이름 목록을 돌려준다 (커밋 뒤 디스크 시각 흐리기)."""
+    rows = await _responses(db, s.id)
+    if old == "NAMED":
+        who = {r.id: (r.respondent_kind, r.member_id if r.respondent_kind == "MEMBER" else
+                      r.user_id if r.respondent_kind == "USER" else r.guest_token_hash) for r in rows}
+    else:  # ANON → 사람은 anon_key 로만 — 이 기수 사람 전부의 키를 계산해 맞춘다 (_nonrespondents 와 같은 방식)
+        mids = (await db.execute(select(Member.id).where(Member.cohort_id == s.cohort_id))).scalars().all()
+        uids = (await db.execute(select(User.id).where(User.cohort_id == s.cohort_id))).scalars().all()
+        rev = {anon_key(s.id, "MEMBER", m): ("MEMBER", m) for m in mids} | {
+            anon_key(s.id, "USER", u): ("USER", u) for u in uids}
+        who = {r.id: rev.get(r.anon_key) for r in rows}
+    for r in rows:
+        k = who.get(r.id)
+        if new == "ANON":
+            r.anon_key = anon_key(s.id, *k) if k and k[1] is not None else None
+        else:
+            if k and k[0] in ("MEMBER", "USER") and k[1] is not None:  # 계정 없는 사람은 원래도 참여 기록 없음
+                db.add(SurveyParticipation(survey_id=s.id, respondent_kind=k[0],
+                                           member_id=k[1] if k[0] == "MEMBER" else None,
+                                           user_id=k[1] if k[0] == "USER" else None,
+                                           submitted_date=kst_midnight(r.submitted_at or _now()).date()))
+            r.anon_key = r.updated_at = r.edit_count = None
+            r.submitted_at = kst_midnight(r.submitted_at or _now())
+        r.member_id = r.user_id = r.guest_token_hash = r.guest_name = r.ip = None
+    strict = []
+    for f in (await db.execute(select(SurveyFile).where(SurveyFile.survey_id == s.id))).scalars().all():
+        if f.response_id is not None:
+            f.uploaded_by_id = f.guest_token_hash = None
+            if new == "ANON_STRICT":
+                f.created_at = kst_midnight(f.created_at or _now())
+                strict.append((f.stored_name, f.created_at))
+        elif old == "NAMED":  # 아직 안 낸 업로드 — 익명 소유 키로 바꿔야 제출 때 내 파일로 인정된다
+            rid_ = f.guest_token_hash if f.uploaded_by_kind == "GUEST" else f.uploaded_by_id
+            f.guest_token_hash = anon_key(s.id, f.uploaded_by_kind, rid_) if rid_ is not None else None
+            f.uploaded_by_id = None
+    await db.flush()
+    return strict
 
 
 async def _push_open(db, survey, snap, arq_pool) -> list[str]:
@@ -360,20 +428,45 @@ async def save_survey(sid: int, body: SurveySave, request: Request, db: AsyncSes
                 {"kind": c.kind, "ref": c.ref, "detail": c.detail, "affected": await _affected(db, sid, c, total)}
                 for c in missing]}, 409)
         new_schema = apply_acks(s.schema or {}, new_schema, body.acks)
+    # "다시 골라주세요" 는 이번 저장에서 확인한 선택지 삭제 · 이름이 바뀐 선택지만
+    acked = {a.get("ref") for a in body.acks if a.get("kind") == "option_removed"}
+    old_l, new_l = _labels(s.schema), _labels(new_schema)
+    renamed = {r for r, lab in new_l.items() if r in old_l and old_l[r] != lab}
+    reselect = [r for r in body.notify_reselect if r in acked | renamed]
+    old_anon, old_close = s.anonymity, s.closes_at
     s.title, s.description, s.schema = body.title, body.description, new_schema
     for k in _SETTING_KEYS:
         setattr(s, k, new_set[k])
     s.team_session_id = new_set["team_session_id"]
     s.schema_version = s.schema_version + 1
+    if s.status != "DRAFT":  # 시작·예약된 설문은 저장도 시작 검사를 통과해야 한다 (응답자 화면이 깨지지 않게)
+        errs = await _validate_open(db, s, title=False)
+        if not errs and s.snapshot is not None:
+            await refresh_snapshot_of(db, s, total)
+            errs = (await _check_counts(db, s, s.snapshot))[1]
+        if errs:
+            await db.rollback()
+            return _conflict({"detail": errs, "errors": errs}, 422)
+    if (old_close and _aware(old_close)) != new_set["closes_at"]:
+        s.reminded_at = None  # 마감이 바뀌면 마감 임박 알림을 새 마감 기준으로 다시
+    strict_files = await _strengthen(db, s, old_anon, s.anonymity) if total and _ANON_RANK[s.anonymity] > _ANON_RANK[old_anon] else []
     await db.commit()
+    for name, when in strict_files:
+        blur_mtime([name], when)
     await db.refresh(s)
     out = _out(s)
-    if total and body.notify_reselect:
+    if total and reselect:
         try:
-            out["notified"] = await push_reselect(db, s, body.notify_reselect, getattr(request.app.state, "arq_pool", None))
+            out["notified"] = await push_reselect(db, s, reselect, getattr(request.app.state, "arq_pool", None))
         except Exception:  # 알림 실패가 저장을 되돌리면 안 된다
             out["notified"] = 0
     return out
+
+
+def _labels(schema) -> dict:
+    """{"qid/oid": 선택지 이름}"""
+    return {f"{q['id']}/{o.get('id')}": o.get("label") or "" for _, q in iter_questions(schema or {})
+            for o in (q.get("config") or {}).get("options") or []}
 
 
 @router.post("/{sid}/heartbeat", status_code=204)
@@ -423,6 +516,9 @@ async def schedule(sid: int, body: ScheduleIn, db: AsyncSession = Depends(get_db
         raise HTTPException(400, "시작 시각은 지금보다 뒤여야 해요")
     if s.closes_at and _aware(s.closes_at) <= at:
         raise HTTPException(400, "마감이 시작보다 앞이에요")
+    errs = await _validate_open(db, s)  # 예약 시각에 cron 이 조용히 실패하지 않게 지금 확인 (후보 수는 시작 때 명단 기준)
+    if errs:
+        raise HTTPException(400, errs)
     s.status, s.opens_at, s.push_on_open = "SCHEDULED", at, body.push
     await db.commit()
     await db.refresh(s)
@@ -470,9 +566,9 @@ async def reopen(sid: int, body: ReopenIn = Body(default_factory=ReopenIn), db: 
     if body.closes_at:
         if _aware(body.closes_at) <= _now():
             raise HTTPException(400, "마감 시각은 지금보다 뒤여야 해요")
-        s.closes_at = _aware(body.closes_at)
+        s.closes_at, s.reminded_at = _aware(body.closes_at), None  # 새 마감 기준으로 임박 알림 다시
     elif "closes_at" in body.model_fields_set:  # null 을 보냄 = 마감 없이
-        s.closes_at = None
+        s.closes_at, s.reminded_at = None, None
     elif s.closes_at and _aware(s.closes_at) <= _now():
         raise HTTPException(400, "마감 시각이 이미 지났어요")
     s.status, s.closed_at = "OPEN", None
@@ -499,9 +595,10 @@ async def refresh_snapshot(sid: int, db: AsyncSession = Depends(get_db),
                            cohort_id: int = Depends(get_current_cohort_id), _=Depends(require_staff)):
     s = await _get(db, cohort_id, sid, for_update=True)
     _trashed(s)
-    if await _resp_count(db, sid):
-        raise HTTPException(400, "응답이 있으면 명단을 다시 불러올 수 없어요")
-    s.snapshot = await build_snapshot(db, s)
+    if s.status == "DRAFT":
+        raise HTTPException(400, "작성 중인 설문은 시작할 때 명단을 불러와요")
+    # 응답이 있으면 대상 명단·새 질문 후보만 (받은 표가 엉키지 않게 기존 팀·후보는 그대로)
+    await refresh_snapshot_of(db, s, await _resp_count(db, sid))
     await db.commit()
     return {"snapshot": s.snapshot}
 
@@ -510,11 +607,18 @@ async def refresh_snapshot(sid: int, db: AsyncSession = Depends(get_db),
 async def delete_survey(sid: int, db: AsyncSession = Depends(get_db),
                         cohort_id: int = Depends(get_current_cohort_id), _=Depends(require_staff)):
     s = await _get(db, cohort_id, sid)
-    if await _resp_count(db, sid) == 0:
+    names = []
+    if await _resp_count(db, sid) == 0:  # 응답 없으면 바로 삭제 — 올리다 만 파일도 디스크에서 (DB 먼저)
+        names = (await db.execute(select(SurveyFile.stored_name).where(SurveyFile.survey_id == sid))).scalars().all()
         await db.delete(s)
     else:
         s.deleted_at = _now()
     await db.commit()
+    for n in names:
+        try:
+            os.remove(os.path.join(_FILE_DIR, n))
+        except OSError:
+            pass
     return Response(status_code=204)
 
 
@@ -631,7 +735,49 @@ async def responses(sid: int, cursor: int = 0, limit: int = 50, db: AsyncSession
                      submitted_at=r.submitted_at.isoformat() if r.submitted_at else None,
                      edited=bool(r.edit_count))
         out.append(d)
-    return {"items": out, "next_cursor": cursor + limit if more else None, "names": {"members": mn, "users": un}}
+    return {"items": out, "next_cursor": cursor + limit if more else None, "names": {"members": mn, "users": un},
+            "files": await _file_names(db, s, rows)}
+
+
+def _file_ids(answers):
+    return [i for v in (answers or {}).values() if isinstance(v, dict) for i in v.get("file_ids") or []]
+
+
+def _file_label(s, f, n) -> str:
+    """익명은 원래 파일 이름(이름·학번이 들어가기 쉽다) 대신 "파일-N.확장자" — N 은 그 답 안의 순서."""
+    if s.anonymity == "NAMED":
+        return f.original_name
+    return f"파일-{n}{os.path.splitext(f.stored_name)[1]}"
+
+
+async def _file_names(db, s, rows) -> dict:
+    """{file_id: {name, size}} — 응답에 붙은 파일만."""
+    order = {i: n for r in rows for q, v in (r.answers or {}).items() if isinstance(v, dict)
+             for n, i in enumerate(v.get("file_ids") or [], 1)}
+    if not order:
+        return {}
+    fs = (await db.execute(select(SurveyFile).where(SurveyFile.survey_id == s.id, SurveyFile.response_id.is_not(None),
+                                                    SurveyFile.id.in_([uuid.UUID(i) for i in order])))).scalars().all()
+    return {str(f.id): {"name": _file_label(s, f, order[str(f.id)]), "size": f.size} for f in fs}
+
+
+@router.get("/{sid}/files/{file_id}")
+async def download_file(sid: int, file_id: uuid.UUID, db: AsyncSession = Depends(get_db),
+                        cohort_id: int = Depends(get_current_cohort_id), _=Depends(require_staff_or_viewer)):
+    s = await _get(db, cohort_id, sid)  # 다른 기수면 404
+    f = (await db.execute(select(SurveyFile).where(SurveyFile.id == file_id, SurveyFile.survey_id == sid,
+                                                   SurveyFile.response_id.is_not(None)))).scalar_one_or_none()
+    r = await db.get(SurveyResponse, f.response_id) if f else None
+    path = os.path.join(_FILE_DIR, f.stored_name) if f else ""
+    if r is None or str(f.id) not in _file_ids(r.answers) or not os.path.exists(path):
+        raise HTTPException(404, "파일을 찾을 수 없어요")
+    name = (await _file_names(db, s, [r]))[str(f.id)]["name"]
+    return FileResponse(path, media_type=f.content_type, headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(name),
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, no-store",
+    })
 
 
 @router.delete("/{sid}/responses/{rid}", status_code=204)

@@ -94,6 +94,8 @@ def classify(old, new, old_settings, new_settings):
     oa_, na_ = old_settings.get("anonymity"), new_settings.get("anonymity")
     if _ANON.get(na_, 0) < _ANON.get(oa_, 0):
         blocked.append(Change("anonymity_weakened", "anonymity", {"old": oa_, "new": na_}))
+    elif _ANON.get(na_, 0) > _ANON.get(oa_, 0):  # 이미 받은 응답도 익명으로 바꾼다 (되돌릴 수 없음)
+        ack.append(Change("anonymity_strengthened", "anonymity", {"old": oa_, "new": na_}))
     ot, nt = old_settings.get("team_session_id"), new_settings.get("team_session_id")
     if ot != nt:
         blocked.append(Change("team_session_changed", "team_session_id", {"old": ot, "new": nt}))

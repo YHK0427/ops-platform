@@ -3,7 +3,6 @@ import json
 import os
 import uuid
 from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
@@ -15,7 +14,8 @@ from app.models import Member, Survey, SurveyFile, SurveyParticipation, SurveyRe
 from app.services.portal_excuse import sniff_type
 from app.services.survey_access import VISIBLE as _VISIBLE, in_audience as _in_audience, rid as _rid, view_rng
 from app.services.survey_answers import AnswerError, clean_answers
-from app.services.survey_identity import anon_key
+from app.services.survey_guard import check_disk
+from app.services.survey_identity import anon_key, kst_midnight
 from app.services.survey_roster import candidates_for, team_of
 from app.services.survey_schema import find_question, iter_questions, respondent_view
 
@@ -188,7 +188,9 @@ async def save_response(db, s, body, ctx):
         raise HTTPException(409, "마감됐어요")
     if s.anonymity == "ANON_STRICT" and await _participated(db, s, ctx):
         raise HTTPException(409, "완전 익명은 수정할 수 없어요")
-    existing = await _my_response(db, s, ctx)
+    # 한 사람 한 번 끔 = 계정 없는 사람은 낼 때마다 새 응답 (기기 연결 값을 안 남겨 유니크에 안 걸린다). 로그인은 그대로 1회.
+    multi = guest and not s.one_per_person
+    existing = None if multi else await _my_response(db, s, ctx)
     if existing is not None and not s.allow_edit:
         raise HTTPException(409, "이미 제출했어요. 수정할 수 없어요")
     if existing is None and s.max_responses is not None:
@@ -232,14 +234,13 @@ async def save_response(db, s, body, ctx):
         r = SurveyResponse(survey_id=s.id, respondent_kind=ctx.kind, answers=answers,
                            schema_version=s.schema_version, team_id=ctx.team_id)
         if guest and named:
-            r.guest_token_hash, r.guest_name, r.ip = ctx.guest_hash, ctx.guest_name.strip()[:50], ctx.ip
+            r.guest_token_hash, r.guest_name, r.ip = None if multi else ctx.guest_hash, ctx.guest_name.strip()[:50], ctx.ip
         elif named:
             r.member_id, r.user_id = ctx.member_id, ctx.user_id
         elif s.anonymity == "ANON":
-            r.anon_key = _akey(s, ctx)
+            r.anon_key = None if multi else _akey(s, ctx)
         else:  # 완전 익명: 식별값·시각·수정 기록 없음, 날짜만
-            # 한국 날짜의 0시 — UTC 로 자르면 새벽(0~9시)에 낸 답이 하루 전 날짜로 보인다
-            r.submitted_at = now.astimezone(ZoneInfo("Asia/Seoul")).replace(hour=0, minute=0, second=0, microsecond=0)
+            r.submitted_at = kst_midnight(now)
             if not guest:
                 db.add(SurveyParticipation(survey_id=s.id, respondent_kind=ctx.kind,
                                            member_id=ctx.member_id, user_id=ctx.user_id))
@@ -248,14 +249,26 @@ async def save_response(db, s, body, ctx):
     for f in files:
         f.response_id = r.id
         if s.anonymity == "ANON_STRICT":
-            f.created_at = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            f.created_at = kst_midnight(now)
         if not named:
             f.guest_token_hash = f.uploaded_by_id = None  # 올린 사람 연결 제거
     await db.commit()
+    if s.anonymity == "ANON_STRICT":
+        blur_mtime([f.stored_name for f in files], now)
     return {"ok": True, "confirm_message": s.confirm_message}
 
 
 # ── 파일 ─────────────────────────────────────────────────────────────────────
+
+def blur_mtime(stored_names, when):
+    """완전 익명 파일의 디스크 시각도 한국 날짜 0시로 — 파일 시각으로 제출 순서를 맞추지 못하게."""
+    ts = kst_midnight(when).timestamp()
+    for n in stored_names:
+        try:
+            os.utime(os.path.join(_DIR, n), (ts, ts))
+        except OSError:
+            pass
+
 
 @router.post("/{sid}/files", status_code=201)
 async def upload_file(sid: int, request: Request, question_id: str = Form(...), file: UploadFile = File(...),
@@ -268,6 +281,7 @@ async def store_upload(db, s, ctx, request, question_id, file):
     """파일 저장 본체 — 기수원·운영진 라우터와 공개 라우터가 함께 쓴다."""
     if not _is_open(s):
         raise HTTPException(409, "마감됐어요")
+    check_disk()
     if (s.anonymity == "ANON_STRICT" and await _participated(db, s, ctx)) or (
             not s.allow_edit and await _my_response(db, s, ctx)):
         raise HTTPException(409, "이미 제출했어요")

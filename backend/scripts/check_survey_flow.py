@@ -11,6 +11,8 @@
 6) 공개 링크: 게스트 조회·제출·수정·업로드 방어·login_required (실 HTTP, Redis 키 정리)
 8) 공지에 설문 붙이기: 기수원 상세 요약·is_target·다른 기수 400 (실 HTTP, 끝에 삭제)
 9) 선택지 바뀜 "다시 골라주세요" 알림: 고른 사람만·완전 익명 제외 (FakeRedis + 실 HTTP 저장, 끝에 삭제)
+10) 익명 강화(실명→익명→완전 익명): 기존 응답 변환, 중복 표 없음, 재제출 수정/거절
+11) 시작된 설문 저장: 새 질문 후보·고른 대상 추가 반영, 구조 오류 422, 예약 검사, 리마인드 초기화
 """
 import asyncio
 import copy
@@ -342,6 +344,7 @@ async def block_anon_http(db):
     user = (await db.execute(select(User).where(User.is_active == True, User.cohort_id == cohort_id,
                                                 User.role.in_(("admin", "manager"))).order_by(User.id))).scalars().first()
     hs = bearer({"sub": user.username, "uid": user.id, "role": "manager"})
+    su, suid = user.username, user.id  # expire_all 뒤에도 쓰게
     hp = bearer({"sub": uname[a], "member_id": a, "account_type": "generation", "preview_by": user.username,
                  "preview_uid": user.id})
     await db.execute(AuditLog.__table__.delete().where(AuditLog.table_name.in_(("survey_responses", "survey_files"))))
@@ -487,11 +490,31 @@ async def block_anon_http(db):
         db.expire_all()
         fs = (await db.execute(select(SurveyFile).where(SurveyFile.survey_id == s3))).scalars().all()
         assert len(fs) == 2
+        import os
+        from zoneinfo import ZoneInfo
         for f in fs:
             assert f.response_id is not None and f.guest_token_hash is None and f.uploaded_by_id is None
-            assert (f.created_at.hour, f.created_at.minute, f.created_at.second) == (0, 0, 0), f.created_at
+            k = f.created_at.astimezone(ZoneInfo("Asia/Seoul"))
+            assert (k.hour, k.minute, k.second) == (0, 0, 0), f.created_at  # 한국 날짜 0시
+            assert os.stat(f"/app/files/uploads/survey/{f.stored_name}").st_mtime == k.timestamp(), "디스크 시각도 0시"
         assert up(ha, "q_any001", "late.txt", b"x").status_code == 409  # 이미 낸 완전 익명은 더 못 올린다
-        print("  OK  파일: .exe/.lnk/형식/크기/소유/질문 불일치 거부, 완전 익명 연결·시각 정리")
+        print("  OK  파일: .exe/.lnk/형식/크기/소유/질문 불일치 거부, 완전 익명 연결·시각(DB·디스크 한국 0시) 정리")
+
+        # 운영진 파일 내려받기 — 익명은 원래 이름 대신 "파일-N", 다른 기수 토큰은 404
+        lst = httpx.get(f"{mg}/{s3}/responses", headers=hs).json()
+        names = lst["files"]
+        assert set(names) == {fid, fid2} and "doc.txt" not in str(lst) and names[fid2]["name"] == "파일-1.txt", names
+        r = httpx.get(f"{mg}/{s3}/files/{fid2}", headers=hs)
+        assert r.status_code == 200 and r.content == b"hello", r.text
+        assert r.headers["content-disposition"].startswith("attachment;") and "doc.txt" not in r.headers["content-disposition"]
+        assert r.headers["x-content-type-options"] == "nosniff" and "sandbox" in r.headers["content-security-policy"]
+        other = (await db.execute(select(Cohort.id).where(Cohort.id != cohort_id).limit(1))).scalar()
+        if other:
+            ho = {"Authorization": "Bearer " + jwt.encode({"sub": su, "uid": suid, "role": "manager",
+                  "cohort_id": other, "exp": int(time.time()) + 600}, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)}
+            assert httpx.get(f"{mg}/{s3}/files/{fid2}", headers=ho).status_code == 404
+        assert httpx.get(f"{mg}/{s3}/files/{secrets.token_hex(16)[:8]}-0000-0000-0000-000000000000", headers=hs).status_code in (404, 422)
+        print("  OK  파일 내려받기: 바이트·attachment·nosniff·sandbox, 익명 이름 숨김, 다른 기수 404")
 
         # 감사 로그에 응답·파일 행이 없다
         rids = [str(x) for x in (await db.execute(select(SurveyResponse.id).where(
@@ -740,11 +763,12 @@ async def block_tick(db, cohort_id):
                 audience="SELECTED", audience_member_ids=[m1])
     bad = mk(status="SCHEDULED", opens_at=now - timedelta(minutes=1), audience="SELECTED")  # 대상 없음 → 검증 실패
     exp = mk(status="OPEN", closes_at=now - timedelta(minutes=1))
+    exp_p = mk(status="PAUSED", closes_at=now - timedelta(minutes=1))  # 멈춘 채 마감이 지나도 마감
     rem = mk(status="OPEN", closes_at=now + timedelta(hours=1), remind_hours=3,
              snapshot={"audience": {"member_ids": [m1, m2], "user_ids": []}})
     far = mk(status="OPEN", closes_at=now + timedelta(hours=10), remind_hours=3)
     old = mk(deleted_at=now - timedelta(days=31))
-    db.add_all([sch, sch_p, bad, exp, rem, far, old])
+    db.add_all([sch, sch_p, bad, exp, exp_p, rem, far, old])
     await db.flush()
     db.add(SurveyResponse(survey_id=rem.id, respondent_kind="MEMBER", member_id=m1, answers={}))
     sub1 = PushSubscription(member_id=m1, endpoint="https://x/__chk1", p256dh="a", auth="b")
@@ -765,8 +789,8 @@ async def block_tick(db, cohort_id):
                    uploaded_by_kind="GUEST"),
         SurveyFile(survey_id=old.id, question_id="q", stored_name=fnames[2], original_name="c", content_type="x", size=1,
                    uploaded_by_kind="GUEST")])
-    ids = [x.id for x in (sch, sch_p, bad, exp, rem, far, old, keep)]
-    I = dict(zip("sch sch_p bad exp rem far old keep".split(), ids))
+    ids = [x.id for x in (sch, sch_p, bad, exp, rem, far, old, keep, exp_p)]
+    I = dict(zip("sch sch_p bad exp rem far old keep exp_p".split(), ids))
     sub2_id = sub2.id
     title_rem = rem.title
     await db.commit()
@@ -790,6 +814,7 @@ async def block_tick(db, cohort_id):
                                                       AuditLog.row_id == str(I['bad'])))).scalars().all()
         assert ev, "검증 실패 감사 기록"
         assert g[I['exp']].status == "CLOSED" and g[I['exp']].closed_at is not None, "마감"
+        assert g[I['exp_p']].status == "CLOSED", "멈춤 + 마감 지남 → 마감"
         assert g[I['rem']].status == "OPEN" and g[I['rem']].reminded_at is not None, "리마인드"
         assert g[I['far']].reminded_at is None, "아직 리마인드 시각 전"
         assert g[I['old']] is None, "휴지통 30일 → 삭제"
@@ -926,7 +951,7 @@ async def block_reselect(db, cohort_id):
     for a, sv in [*svs.items(), ("NAMED", noedit)]:
         for m, o in ((m1, "o_a0000001"), (m2, "o_b0000001")):
             ident = {"member_id": m} if a == "NAMED" else {"anon_key": anon_key(sv.id, "MEMBER", m)} if a == "ANON" else {}
-            db.add(SurveyResponse(survey_id=sv.id, respondent_kind="MEMBER", answers={"q_pick0001": o}, **ident))
+            db.add(SurveyResponse(survey_id=sv.id, respondent_kind="MEMBER", answers={"q_pick0001": {"option": o}}, **ident))
     subs = [PushSubscription(member_id=m, endpoint=f"https://x/__chk_rs{m}", p256dh="a", auth="b") for m in (m1, m2, m3)]
     db.add_all(subs)
     await db.flush()
@@ -971,6 +996,228 @@ async def block_reselect(db, cohort_id):
         await db.commit()
 
 
+
+async def _final_ctx(db, cohort_id, n=3):
+    """최종 점검 블록 공용 — 계정 있는 기수원 n명 토큰 + 운영진 토큰 (그런 기수를 찾아서)."""
+    staffed = select(User.cohort_id).where(User.is_active == True, User.role.in_(("admin", "manager")))
+    cohort_id = (await db.execute(select(Member.cohort_id).join(GenerationAccount, GenerationAccount.member_id == Member.id)
+                                  .where(Member.is_active.is_(True), GenerationAccount.is_active.is_(True),
+                                         Member.cohort_id.in_(staffed))
+                                  .group_by(Member.cohort_id).having(func.count() >= n)
+                                  .order_by(Member.cohort_id.desc()).limit(1))).scalar() or cohort_id
+    rows = (await db.execute(select(GenerationAccount.member_id, GenerationAccount.username)
+                             .join(Member, Member.id == GenerationAccount.member_id)
+                             .where(Member.cohort_id == cohort_id, Member.is_active.is_(True), GenerationAccount.is_active.is_(True))
+                             .order_by(Member.id).limit(n))).all()
+    user = (await db.execute(select(User).where(User.is_active == True, User.cohort_id == cohort_id,
+                                                User.role.in_(("admin", "manager"))).order_by(User.id))).scalars().first()
+    if len(rows) < n or user is None:
+        return None
+
+    def tok(claims):
+        return {"Authorization": "Bearer " + jwt.encode({**claims, "cohort_id": cohort_id, "exp": int(time.time()) + 600},
+                                                        settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)}
+    mem = [(m, tok({"sub": u, "member_id": m, "account_type": "generation"})) for m, u in rows]
+    return mem, tok({"sub": user.username, "uid": user.id, "role": "manager"})
+
+
+_MG = "http://localhost:8000/api/v1/surveys/manage"
+_ME = "http://localhost:8000/api/v1/surveys/me"
+
+
+def _text_q(qid="q_text01", required=True):
+    return {"id": qid, "type": "short", "title": "한마디", "description": "", "image": None, "required": required,
+            "hidden": False, "config": {}}
+
+
+def _mk(hs, ids, questions, **over):
+    """만들기 → 저장 → (open=False 가 아니면) 시작. 최신 설문 dict 반환."""
+    from app.schemas.survey import SurveySettings
+    do_open = over.pop("open", True)
+    r = httpx.post(_MG, headers=hs, json={"preset_key": "blank"})
+    assert r.status_code == 201, r.text
+    d = r.json()
+    ids.append(d["id"])
+    schema = {"pages": [{"id": "p_page01", "title": "", "description": "", "questions": questions}]}
+    sett = {k: d[k] for k in SurveySettings.model_fields} | over
+    r = httpx.put(f"{_MG}/{d['id']}", headers=hs, json={"base_version": d["schema_version"], "title": "__check_survey__",
+                                                        "description": "", "schema": schema, "settings": sett, "acks": []})
+    assert r.status_code == 200, r.text
+    if do_open:
+        r = httpx.post(f"{_MG}/{d['id']}/open", headers=hs, json={})
+        assert r.status_code == 200, r.text
+    return httpx.get(f"{_MG}/{d['id']}", headers=hs).json()
+
+
+def _save(hs, d, *, schema=None, acks=(), title=None, **over):
+    from app.schemas.survey import SurveySettings
+    sett = {k: d[k] for k in SurveySettings.model_fields} | over
+    return httpx.put(f"{_MG}/{d['id']}", headers=hs, json={
+        "base_version": d["schema_version"], "title": d["title"] if title is None else title,
+        "description": d.get("description") or "", "schema": schema or d["schema"], "settings": sett, "acks": list(acks)})
+
+
+async def _cleanup(db, ids):
+    import os
+    await db.rollback()
+    names = (await db.execute(select(SurveyFile.stored_name).where(SurveyFile.survey_id.in_(ids)))).scalars().all() if ids else []
+    for i in ids:
+        await db.execute(Survey.__table__.delete().where(Survey.id == i))
+    await db.commit()
+    for n in names:
+        try:
+            os.remove(f"/app/files/uploads/survey/{n}")
+        except OSError:
+            pass
+
+
+async def block_strengthen(db, cohort_id):
+    """10) 응답이 있는데 익명 강화 — 기존 응답도 변환: 중복 표 없음, 완전 익명이면 식별값 전부 지움"""
+    import os
+    from zoneinfo import ZoneInfo
+    c = await _final_ctx(db, cohort_id, 2)
+    if c is None:
+        print("  SKIP 계정 있는 기수원 2명/운영진 없음")
+        return
+    ((a, ha), (b, hb)), hs = c
+    ids = []
+    try:
+        fq = {"id": "q_file001", "type": "file", "title": "파일", "description": "", "image": None, "required": False,
+              "hidden": False, "config": {"accept": "ANY", "max_mb": 5}}
+        d = _mk(hs, ids, [_text_q(), fq])
+        sid = d["id"]
+        up = httpx.post(f"{_ME}/{sid}/files", headers=ha, data={"question_id": "q_file001"},
+                        files={"file": ("내이름_보고서.txt", b"hi", "text/plain")})
+        assert up.status_code == 201, up.text
+        fid = up.json()["id"]
+        assert httpx.put(f"{_ME}/{sid}/response", headers=ha, json={"answers": {
+            "q_text01": {"text": "a1"}, "q_file001": {"file_ids": [fid]}}}).status_code == 200
+        assert httpx.put(f"{_ME}/{sid}/response", headers=hb, json={"answers": {"q_text01": {"text": "b1"}}}).status_code == 200
+        r = _save(hs, d, anonymity="ANON")
+        assert r.status_code == 409 and [x["kind"] for x in r.json()["needs_ack"]] == ["anonymity_strengthened"], r.text
+        r = _save(hs, d, anonymity="ANON", acks=[{"kind": "anonymity_strengthened", "ref": "anonymity"}])
+        assert r.status_code == 200, r.text
+        db.expire_all()
+        rows = (await db.execute(select(SurveyResponse).where(SurveyResponse.survey_id == sid))).scalars().all()
+        assert len(rows) == 2 and all(x.anon_key and x.member_id is None and x.user_id is None for x in rows), rows
+        g = httpx.get(f"{_ME}/{sid}", headers=ha).json()
+        assert g["submitted"] and g["my_response"]["answers"]["q_text01"] == {"text": "a1"}, g
+        lst = httpx.get(f"{_MG}/{sid}/responses", headers=hs).json()
+        assert "내이름" not in str(lst) and "name" not in lst["items"][0], lst
+        assert httpx.put(f"{_ME}/{sid}/response", headers=ha, json={"answers": {
+            "q_text01": {"text": "a2"}, "q_file001": {"file_ids": [fid]}}}).status_code == 200
+        db.expire_all()
+        assert (await db.execute(select(func.count()).select_from(SurveyResponse)
+                                 .where(SurveyResponse.survey_id == sid))).scalar() == 2, "재제출 = 수정 (행 2개)"
+        print("  OK  실명→익명(확인): anon_key 로 바뀌어 내 응답 보임, 재제출은 수정(행 2개), 파일 이름 숨김")
+
+        d = httpx.get(f"{_MG}/{sid}", headers=hs).json()
+        r = _save(hs, d, anonymity="ANON_STRICT", acks=[{"kind": "anonymity_strengthened", "ref": "anonymity"}])
+        assert r.status_code == 200, r.text
+        db.expire_all()
+        rows = (await db.execute(select(SurveyResponse).where(SurveyResponse.survey_id == sid))).scalars().all()
+        kst = ZoneInfo("Asia/Seoul")
+        assert len(rows) == 2 and all(x.anon_key is None and x.member_id is None and x.user_id is None and x.updated_at is None
+                                      and x.edit_count is None and x.submitted_at.astimezone(kst).hour == 0
+                                      and x.submitted_at.astimezone(kst).minute == 0 for x in rows), rows
+        ps = (await db.execute(select(SurveyParticipation.member_id).where(SurveyParticipation.survey_id == sid))).scalars().all()
+        assert sorted(ps) == sorted([a, b]), ps
+        f = (await db.execute(select(SurveyFile).where(SurveyFile.survey_id == sid))).scalars().one()
+        k = f.created_at.astimezone(kst)
+        assert f.uploaded_by_id is None and f.guest_token_hash is None and (k.hour, k.minute) == (0, 0), f.created_at
+        assert os.stat(f"/app/files/uploads/survey/{f.stored_name}").st_mtime == k.timestamp()
+        g = httpx.get(f"{_ME}/{sid}", headers=ha).json()
+        assert g["submitted"] and g["my_response"] is None, g
+        r = httpx.put(f"{_ME}/{sid}/response", headers=ha, json={"answers": {"q_text01": {"text": "a3"}}})
+        assert r.status_code == 409, r.text
+        r = _save(hs, httpx.get(f"{_MG}/{sid}", headers=hs).json(), anonymity="ANON")
+        assert r.status_code == 422 and r.json()["blocked"][0]["kind"] == "anonymity_weakened", r.text
+        print("  OK  익명→완전 익명(확인): 참여 기록 2행, 식별값·수정 기록 없음, 시각 한국 0시, 재제출 409, 약화는 막힘")
+    finally:
+        await _cleanup(db, ids)
+
+
+async def block_live_save(db, cohort_id):
+    """11) 시작된 설문 저장 — 명단 갱신(새 질문 후보·고른 대상 추가), 구조 검사 422, 예약 검사, 마감 바뀌면 리마인드 초기화"""
+    from datetime import datetime, timedelta, timezone
+    from app.routers.surveys_manage import _picked
+    c = await _final_ctx(db, cohort_id, 3)
+    if c is None:
+        print("  SKIP 계정 있는 기수원 3명/운영진 없음")
+        return
+    ((a, ha), (b, hb), (x, hx)), hs = c
+    ids = []
+    try:
+        d = _mk(hs, ids, [_text_q()])
+        sid = d["id"]
+        assert httpx.put(f"{_ME}/{sid}/response", headers=ha, json={"answers": {"q_text01": {"text": "a"}}}).status_code == 200
+        pq = {"id": "q_ppl0001", "type": "people", "title": "한 명", "description": "", "image": None, "required": True,
+              "hidden": False, "config": {"source": "COHORT", "session_id": None, "count_mode": "EXACT", "count": 1,
+                                          "exclude_self": True}}
+        schema = copy.deepcopy(d["schema"])
+        schema["pages"][0]["questions"].append(pq)
+        r = _save(hs, d, schema=schema)
+        assert r.status_code == 200, r.text
+        g = httpx.get(f"{_ME}/{sid}", headers=hb).json()
+        cids = [c_["id"] for c_ in g["candidates"].get("q_ppl0001", [])]
+        assert a in cids and b not in cids, g["candidates"]
+        r = httpx.put(f"{_ME}/{sid}/response", headers=hb, json={"answers": {"q_text01": {"text": "b"}, "q_ppl0001": {"ids": [a]}}})
+        assert r.status_code == 200, r.text
+        print("  OK  시작 뒤 사람 질문 추가(응답 있음) → 후보 생김, 제출 됨")
+
+        d = httpx.get(f"{_MG}/{sid}", headers=hs).json()
+        bad = copy.deepcopy(d["schema"])
+        bad["pages"][0]["questions"].append(_text_q())  # ID 중복
+        r = _save(hs, d, schema=bad)
+        assert r.status_code == 422 and any("중복" in e for e in r.json()["errors"]), r.text
+        await db.execute(Survey.__table__.update().where(Survey.id == sid).values(reminded_at=func.now()))
+        await db.commit()
+        later = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
+        r = _save(hs, d, closes_at=later, acks=[{"kind": "closes_earlier", "ref": "closes_at"}])  # 마감 없음 → 생김 = 앞당김
+        assert r.status_code == 200, r.text
+        db.expire_all()
+        assert (await db.execute(select(Survey.reminded_at).where(Survey.id == sid))).scalar() is None
+        print("  OK  시작된 설문 구조 오류 저장 422 {errors}, 마감 바꾸면 reminded_at 초기화")
+
+        d = _mk(hs, ids, [_text_q()], audience="SELECTED", audience_member_ids=[a])
+        sid2 = d["id"]
+        assert httpx.get(f"{_ME}/{sid2}", headers=hx).status_code == 403
+        assert httpx.put(f"{_ME}/{sid2}/response", headers=ha, json={"answers": {"q_text01": {"text": "a"}}}).status_code == 200
+        r = _save(hs, d, audience="SELECTED", audience_member_ids=[a, x])
+        assert r.status_code == 200, r.text
+        assert httpx.get(f"{_ME}/{sid2}", headers=hx).status_code == 200
+        r = httpx.put(f"{_ME}/{sid2}/response", headers=hx, json={"answers": {"q_text01": {"text": "x"}}})
+        assert r.status_code == 200, r.text
+        r = httpx.post(f"{_MG}/{sid2}/refresh-snapshot", headers=hs)  # 응답 있어도 명단 다시 불러오기 = 병합
+        assert r.status_code == 200 and x in r.json()["snapshot"]["audience"]["member_ids"], r.text
+        print("  OK  고른 대상에 시작 뒤 추가 → 그 사람 응답 가능, 명단 다시 불러오기(응답 있음) 200")
+
+        d = _mk(hs, ids, [_text_q()], open=False)
+        assert _save(hs, d, title="").status_code == 200  # 작성 중은 빈 제목도 저장
+        r = httpx.post(f"{_MG}/{d['id']}/schedule", headers=hs,
+                       json={"opens_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()})
+        assert r.status_code == 400 and "제목" in r.text, r.text
+        print("  OK  예약도 시작 검사 (빈 제목 400)")
+
+        d = _mk(hs, ids, [_text_q()], audience="ANYONE", one_per_person=False)
+        pub = f"http://localhost:8000/api/v1/public/surveys/{d['public_token']}/response"
+        gt = secrets.token_urlsafe(24)
+        for t in ("첫째", "둘째"):
+            r = httpx.put(pub, json={"guest_token": gt, "guest_name": "손님", "answers": {"q_text01": {"text": t}}})
+            assert r.status_code == 200, r.text
+        db.expire_all()
+        assert (await db.execute(select(func.count()).select_from(SurveyResponse)
+                                 .where(SurveyResponse.survey_id == d["id"]))).scalar() == 2, "한 사람 한 번 끔 → 새 응답"
+        print("  OK  한 사람 한 번 끔: 계정 없는 사람은 같은 기기로 두 번 내면 응답 2개")
+
+        ans = {"q": {"option": "o_ab"}, "m": {"options": ["o_x"]}, "r": {"order": ["o_y", "o_z"]}}
+        assert not _picked(ans, "q/o_a") and _picked(ans, "q/o_ab") and _picked(ans, "m/o_x") and _picked(ans, "r/o_z")
+        assert not _picked({"t": {"text": "o_ab 좋아요"}}, "t/o_ab"), "글자 답에 ID 가 들어 있어도 고른 게 아니다"
+        print("  OK  다시 골라주세요 대상: 선택지 ID 정확히 일치만")
+    finally:
+        await _cleanup(db, ids)
+
+
 async def main():
     async with AsyncSessionLocal() as db:
         cohort_id = (await db.execute(select(Cohort.id).order_by(Cohort.id.desc()))).scalars().first()
@@ -1001,6 +1248,12 @@ async def main():
             print("[9] 선택지 바뀜 알림")
             await db.rollback()
             await block_reselect(db, cohort_id)
+            print("[10] 익명 강화 — 기존 응답 변환")
+            await db.rollback()
+            await block_strengthen(db, cohort_id)
+            print("[11] 시작된 설문 저장 — 명단 갱신·검사")
+            await db.rollback()
+            await block_live_save(db, cohort_id)
         finally:
             await db.rollback()  # 위 블록이 만든 행은 전부 버린다
         # rollback 으로 안 지워지는 것 방지: 남은 흔적 확인

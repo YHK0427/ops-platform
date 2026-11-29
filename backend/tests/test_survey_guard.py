@@ -120,14 +120,26 @@ def test_reenable_after_block_lets_next_upload_through():
     run(go())
 
 
-def test_ip_over_100_files_429():
+def test_ip_over_300_files_429():
     async def go():
-        r, db, s = FakeRedis(), FakeDb(), SimpleNamespace(id=8, guest_uploads_blocked=False)
-        for _ in range(100):
+        r, db, s = FakeRedis(), FakeDb(), SimpleNamespace(id=8, guest_uploads_blocked=False, cohort_id=1)
+        for _ in range(300):  # IP 한도가 설문 한도보다 먼저 본다 — 301번째에 IP 429
             await g.guard_upload(r, db, s, "4.4.4.4", MB)
         with pytest.raises(HTTPException) as e:
             await g.guard_upload(r, db, s, "4.4.4.4", MB)
         assert e.value.status_code == 429 and not s.guest_uploads_blocked
+    run(go())
+
+
+def test_get_not_counted_but_ban_applies():
+    async def go():
+        r = FakeRedis()
+        for _ in range(1000):  # 조회는 세지 않는다
+            await g.guard_request(r, "6.6.6.6", count=False)
+        assert "survey_rate:6.6.6.6" not in r.d
+        await r.set("survey_ban:6.6.6.6", "1")
+        with pytest.raises(HTTPException):
+            await g.guard_request(r, "6.6.6.6", count=False)
     run(go())
 
 
@@ -136,6 +148,6 @@ def test_disk_low_rejects(monkeypatch):
 
     async def go():
         with pytest.raises(HTTPException) as e:
-            await g.guard_upload(FakeRedis(), FakeDb(), SimpleNamespace(id=9, guest_uploads_blocked=False), "5.5.5.5", MB)
+            g.check_disk()
         assert e.value.status_code == 503
     run(go())

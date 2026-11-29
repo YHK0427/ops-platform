@@ -45,7 +45,7 @@ def _ctx(s, token, name, ip) -> RespondentCtx:
 async def get_public(token: str, request: Request, db: AsyncSession = Depends(get_db),
                      x_guest_token: str | None = Header(None)):
     ip = get_real_ip(request)
-    await guard_request(request.app.state.arq_pool, ip)
+    await guard_request(request.app.state.arq_pool, ip, count=False)  # 조회는 안 센다 (같은 와이파이 새로고침)
     s = await _survey(db, token)
     if s.audience != "ANYONE":
         return {"login_required": True, "id": s.id, "title": s.title}  # id: 로그인한 사람을 응답 화면으로 보낼 때

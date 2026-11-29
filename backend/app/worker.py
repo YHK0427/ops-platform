@@ -764,11 +764,11 @@ async def task_survey_tick(ctx):
                                           changes={"errors": getattr(e, "errors", None) or [str(e)]})
 
         async def do_close(s):
-            if s.status == "OPEN":  # 조회 뒤 그 사이 바뀌었을 수 있다
+            if s.status in ("OPEN", "PAUSED"):  # 조회 뒤 그 사이 바뀌었을 수 있다. 멈춘 채 마감이 지나도 마감
                 s.status, s.closed_at = "CLOSED", now
 
         await each("opened", await ids_of(Survey.status == "SCHEDULED", Survey.opens_at <= now), do_open)
-        await each("closed", await ids_of(Survey.status == "OPEN", Survey.closes_at <= now), do_close)
+        await each("closed", await ids_of(Survey.status.in_(("OPEN", "PAUSED")), Survey.closes_at <= now), do_close)
         for sid in await ids_of(
             Survey.status == "OPEN", Survey.closes_at.is_not(None), Survey.reminded_at.is_(None),
             Survey.remind_hours.is_not(None),

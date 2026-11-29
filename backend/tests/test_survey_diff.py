@@ -88,9 +88,12 @@ def test_anon_to_named_blocked():
     assert kinds(classify(s, s, {"anonymity": "ANON_STRICT"}, {"anonymity": "ANON"})[1]) == ["anonymity_weakened"]
 
 
-def test_named_to_anon_allowed():
+def test_named_to_anon_needs_ack():
     s = _schema()
-    assert classify(s, s, {"anonymity": "NAMED"}, {"anonymity": "ANON"}) == ([], [])
+    for o, n in (("NAMED", "ANON"), ("NAMED", "ANON_STRICT"), ("ANON", "ANON_STRICT")):
+        a, b = classify(s, s, {"anonymity": o}, {"anonymity": n})
+        assert kinds(a) == ["anonymity_strengthened"] and b == [], (o, n)
+    assert classify(s, s, {"anonymity": "ANON"}, {"anonymity": "ANON"}) == ([], [])
 
 
 def test_closes_earlier_and_audience_reduced():
