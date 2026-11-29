@@ -282,7 +282,8 @@ async def get_respondent(
         generation = False  # 서명 전 단계 — 아래 get_current_user 가 401 을 낸다
     if generation:
         m = await get_current_member(request, token, db)
-        return RespondentCtx(kind="MEMBER", member_id=m["member_id"], cohort_id=m["cohort_id"])
+        return RespondentCtx(kind="MEMBER", member_id=m["member_id"], cohort_id=m["cohort_id"],
+                             preview=bool(m.get("preview_by")))
     u = await get_current_user(request, token)
     row = await resolve_current_user_row(db, u)
     if row is None or not row.is_active:

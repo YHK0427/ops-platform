@@ -14,6 +14,7 @@ class RespondentCtx:
     user_id: int | None = None
     team_id: int | None = None
     cohort_id: int | None = None
+    preview: bool = False
 
 
 class AnswerError(Exception):

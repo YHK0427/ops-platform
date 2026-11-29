@@ -22,7 +22,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
 from app.database import AsyncSessionLocal
-from app.models import Attendance, GenerationAccount, Cohort, Member, Session, Survey, Team, TeamMember, Ledger, User, SurveyParticipation, SurveyResponse, SurveyReward
+from app.models import Attendance, AuditLog, SurveyFile, GenerationAccount, Cohort, Member, Session, Survey, Team, TeamMember, Ledger, User, SurveyParticipation, SurveyResponse, SurveyReward
 
 
 async def _expect_integrity_error(db, obj, label):
@@ -307,9 +307,13 @@ async def block_anon_http(db):
 
     ha, hb = member_h(a), member_h(b)
     hc = member_h(outsider) if outsider else None
-    user = (await db.execute(select(User).where(User.is_active == True, User.cohort_id == cohort_id)
-                             .order_by(User.id))).scalars().first()
+    user = (await db.execute(select(User).where(User.is_active == True, User.cohort_id == cohort_id,
+                                                User.role.in_(("admin", "manager"))).order_by(User.id))).scalars().first()
     hs = bearer({"sub": user.username, "uid": user.id, "role": "manager"})
+    hp = bearer({"sub": uname[a], "member_id": a, "account_type": "generation", "preview_by": user.username,
+                 "preview_uid": user.id})
+    await db.execute(AuditLog.__table__.delete().where(AuditLog.table_name.in_(("survey_responses", "survey_files"))))
+    await db.commit()  # 예전(수정 전) 훅이 남긴 응답 감사 행 정리 (dev DB)
     mg = "http://localhost:8000/api/v1/surveys/manage"
     me = "http://localhost:8000/api/v1/surveys/me"
     ids = []
@@ -407,6 +411,62 @@ async def block_anon_http(db):
         r = httpx.post(f"{mg}/{s1}/remind", headers=hs)
         assert r.status_code == 200 and r.json()["count"] >= 0, r.text
         assert httpx.post(f"{mg}/{s2}/remind", headers=hs).json()["count"] == 0  # 대상 둘 다 냄
+        # 운영진 미리보기 토큰: 익명 설문의 내 응답을 못 본다, 제출 불가
+        g = httpx.get(f"{me}/{s1}", headers=hp)
+        assert g.status_code == 200 and g.json()["my_response"] is None and g.json()["submitted"] is None, g.text
+        assert httpx.put(f"{me}/{s1}/response", headers=hp, json={"answers": {q1: {"ids": [b]}}}).status_code == 403
+        print("  OK  미리보기 토큰: ANON 내 응답 숨김, PUT 403")
+
+        # 파일: 확장자·형식·크기·소유·질문 일치, 익명 연결 제거
+        def file_q(qid, **cfg):
+            return {"id": qid, "type": "file", "title": qid, "description": "", "image": None,
+                    "required": False, "hidden": False, "config": cfg}
+
+        def files_schema(schema):
+            schema["pages"][0]["questions"] = [file_q("q_img001", accept="IMAGE", max_files=3, max_mb=1),
+                                               file_q("q_any001", accept="ANY", max_files=3, max_mb=1)]
+            return schema
+        s3, _ = await make("blank", files_schema, anonymity="ANON_STRICT", audience="SELECTED",
+                           audience_member_ids=[a, b], audience_user_ids=[], allow_edit=True)
+        png = bytes.fromhex("89504e470d0a1a0a") + b"0" * 100
+
+        def up(h, qid, name, data):
+            return httpx.post(f"{me}/{s3}/files", headers=h, data={"question_id": qid}, files={"file": (name, data)})
+        assert up(ha, "q_any001", "a.exe", b"MZ").status_code == 400
+        assert up(ha, "q_any001", "a.LNK", b"x").status_code == 400
+        assert up(ha, "q_img001", "a.png", b"hello text").status_code == 400
+        assert up(ha, "q_img001", "a.png", png + b"0" * (2 * 1024 * 1024)).status_code == 413
+        r = up(ha, "q_img001", "a.png", png)
+        assert r.status_code == 201, r.text
+        fid = r.json()["id"]
+        r = up(ha, "q_any001", "doc.txt", b"hello")
+        assert r.status_code == 201, r.text
+        fid2 = r.json()["id"]
+        # B 가 A 의 파일을 쓰면 422, 같은 파일을 다른 질문에 쓰면 422
+        r = httpx.put(f"{me}/{s3}/response", headers=hb, json={"answers": {"q_img001": {"file_ids": [fid]}}})
+        assert r.status_code == 422, r.text
+        r = httpx.put(f"{me}/{s3}/response", headers=ha, json={"answers": {"q_any001": {"file_ids": [fid]}}})
+        assert r.status_code == 422, r.text
+        r = httpx.put(f"{me}/{s3}/response", headers=ha, json={"answers": {
+            "q_img001": {"file_ids": [fid]}, "q_any001": {"file_ids": [fid2]}}})
+        assert r.status_code == 200, r.text
+        db.expire_all()
+        fs = (await db.execute(select(SurveyFile).where(SurveyFile.survey_id == s3))).scalars().all()
+        assert len(fs) == 2
+        for f in fs:
+            assert f.response_id is not None and f.guest_token_hash is None and f.uploaded_by_id is None
+            assert (f.created_at.hour, f.created_at.minute, f.created_at.second) == (0, 0, 0), f.created_at
+        assert up(ha, "q_any001", "late.txt", b"x").status_code == 409  # 이미 낸 완전 익명은 더 못 올린다
+        print("  OK  파일: .exe/.lnk/형식/크기/소유/질문 불일치 거부, 완전 익명 연결·시각 정리")
+
+        # 감사 로그에 응답·파일 행이 없다
+        rids = [str(x) for x in (await db.execute(select(SurveyResponse.id).where(
+            SurveyResponse.survey_id.in_([s1, s2, s3])))).scalars()] + [str(f.id) for f in fs]
+        n = (await db.execute(select(func.count()).select_from(AuditLog).where(
+            AuditLog.table_name.in_(("survey_responses", "survey_files"))))).scalar()
+        assert n == 0, f"audit_logs 에 응답/파일 행 {n}개"
+        print("  OK  감사 로그: survey_responses·survey_files 행 없음")
+
         # 마감 후 409
         assert httpx.post(f"{mg}/{s1}/close", headers=hs).status_code == 200
         r = httpx.put(f"{me}/{s1}/response", headers=hb, json={"answers": {q1: {"ids": [a]}}})

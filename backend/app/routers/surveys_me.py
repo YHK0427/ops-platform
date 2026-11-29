@@ -4,7 +4,7 @@ import os
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,7 +20,8 @@ from app.services.survey_schema import find_question, iter_questions, respondent
 router = APIRouter(prefix="/surveys/me", tags=["surveys-me"])
 
 _DIR = "/app/files/uploads/survey"
-_BLOCKED_EXT = {".exe", ".bat", ".cmd", ".msi", ".sh", ".ps1", ".apk", ".dll", ".js", ".vbs"}
+_BLOCKED_EXT = {".exe", ".bat", ".cmd", ".msi", ".sh", ".ps1", ".apk", ".dll", ".js", ".vbs", ".scr", ".com", ".jar",
+                ".hta", ".pif", ".cpl", ".wsf", ".lnk", ".reg", ".msp", ".jse"}
 _VISIBLE = ("OPEN", "PAUSED", "CLOSED")
 _IMG = ("image/png", "image/jpeg", "image/gif", "image/webp")
 
@@ -150,7 +151,9 @@ async def get_my_survey(sid: int, db: AsyncSession = Depends(get_db), ctx=Depend
          "anonymity": s.anonymity, "allow_edit": s.allow_edit, "show_progress": s.show_progress,
          "confirm_message": s.confirm_message, "schema_version": s.schema_version, "can_submit": _is_open(s),
          "schema": respondent_view(s.schema, s.shuffle_questions), "candidates": await _candidate_names(db, s, ctx)}
-    if s.anonymity == "ANON_STRICT":  # 내 답은 찾을 수 없다 — 냈는지만
+    if s.anonymity != "NAMED" and ctx.preview:  # 운영진 미리보기로 익명 응답자의 답을 엿보지 못하게
+        d["submitted"], d["my_response"] = None, None
+    elif s.anonymity == "ANON_STRICT":  # 내 답은 찾을 수 없다 — 냈는지만
         d["submitted"], d["my_response"] = await _participated(db, s, ctx), None
     else:
         r = await _my_response(db, s, ctx)
@@ -186,7 +189,8 @@ async def submit(sid: int, body: dict, db: AsyncSession = Depends(get_db), ctx=D
         return JSONResponse({"missing": e.missing, "invalid": e.invalid}, status_code=422)
 
     named = s.anonymity == "NAMED"
-    file_ids = {uuid.UUID(i) for v in answers.values() if isinstance(v, dict) for i in v.get("file_ids", [])}
+    pairs = [(qid, uuid.UUID(i)) for qid, v in answers.items() if isinstance(v, dict) for i in v.get("file_ids", [])]
+    file_ids = {i for _, i in pairs}
     files = []
     if file_ids:
         owner = _akey(s, ctx)
@@ -196,7 +200,8 @@ async def submit(sid: int, body: dict, db: AsyncSession = Depends(get_db), ctx=D
             (f.uploaded_by_kind, f.uploaded_by_id) == (ctx.kind, _rid(ctx)) if named else
             (f.guest_token_hash == owner or f.response_id is not None))]
         # ponytail: 익명 설문은 연결된 파일의 주인을 지우므로 재제출 때 기존 파일은 response_id 로만 확인
-        if len(files) != len(file_ids):
+        qof = {f.id: f.question_id for f in files}
+        if len(files) != len(file_ids) or len(pairs) != len(file_ids) or any(qof[i] != qid for qid, i in pairs):
             return JSONResponse({"missing": [], "invalid": {"_": "올린 파일을 찾을 수 없어요."}}, status_code=422)
 
     now = _now()
@@ -219,6 +224,8 @@ async def submit(sid: int, body: dict, db: AsyncSession = Depends(get_db), ctx=D
     await db.flush()
     for f in files:
         f.response_id = r.id
+        if s.anonymity == "ANON_STRICT":
+            f.created_at = now.replace(hour=0, minute=0, second=0, microsecond=0)
         if not named:
             f.guest_token_hash = f.uploaded_by_id = None  # 올린 사람 연결 제거
     await db.commit()
@@ -228,17 +235,22 @@ async def submit(sid: int, body: dict, db: AsyncSession = Depends(get_db), ctx=D
 # ── 파일 ─────────────────────────────────────────────────────────────────────
 
 @router.post("/{sid}/files", status_code=201)
-async def upload_file(sid: int, question_id: str = Form(...), file: UploadFile = File(...),
+async def upload_file(sid: int, request: Request, question_id: str = Form(...), file: UploadFile = File(...),
                       db: AsyncSession = Depends(get_db), ctx=Depends(get_respondent)):
     s = await _survey(db, ctx, sid)
     if not _is_open(s):
         raise HTTPException(409, "마감됐어요")
+    if (s.anonymity == "ANON_STRICT" and await _participated(db, s, ctx)) or (
+            not s.allow_edit and await _my_response(db, s, ctx)):
+        raise HTTPException(409, "이미 제출했어요")
     q = find_question(s.schema or {}, question_id)
     if not q or q.get("type") != "file" or q.get("hidden"):
         raise HTTPException(422, "파일을 올릴 수 없는 질문이에요")
     cfg = q.get("config") or {}
     limit = min(int(cfg.get("max_mb") or 50), 50) * 1024 * 1024
     accept = cfg.get("accept") or "ANY"
+    if int(request.headers.get("content-length") or 0) > limit + 64 * 1024:
+        raise HTTPException(413, f"파일은 {limit // 1024 // 1024}MB 이하만 가능해요")
     ext = os.path.splitext(file.filename or "")[1].lower()
     if len(ext) > 8 or not ext[1:].isalnum():
         ext = ""
