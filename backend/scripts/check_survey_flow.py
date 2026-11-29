@@ -9,6 +9,7 @@
 4) 운영진 API: 만들기·저장(409)·open·휴지통 (실 HTTP, 끝에 삭제)
 5) 응답자 API 익명 저장: test_anon_responses_hide_identity (실 HTTP)
 6) 공개 링크: 게스트 조회·제출·수정·업로드 방어·login_required (실 HTTP, Redis 키 정리)
+8) 공지에 설문 붙이기: 기수원 상세 요약·is_target·다른 기수 400 (실 HTTP, 끝에 삭제)
 """
 import asyncio
 import copy
@@ -652,7 +653,7 @@ async def block_public_http(db):
         assert r.status_code == 200, r.text
         assert httpx.post(f"{mg}/{d2['id']}/open", headers=hs, json={}).status_code == 200
         g = httpx.get(f"{pub}/{d2['public_token']}", headers=ph)
-        assert g.json() == {"login_required": True, "title": "__check_survey__"}, g.text
+        assert g.json() == {"login_required": True, "id": d2["id"], "title": "__check_survey__"}, g.text
         r = httpx.put(f"{pub}/{d2['public_token']}/response", headers=ph, json=body(ta, "x"))
         assert r.status_code == 403
         print("  OK  MEMBERS 설문: login_required, 제출 403")
@@ -785,6 +786,84 @@ async def block_tick(db, cohort_id):
                 pass
 
 
+async def block_announcement_http(db):
+    """공지에 설문 붙이기: 기수원 상세에 설문 요약(is_target) · 다른 기수 설문 400 · 수정 때 안 보내면 유지."""
+    from app.models import Announcement
+    from app.schemas.survey import SurveySettings
+
+    cohort_id = (await db.execute(select(Cohort.id).order_by(Cohort.id.desc()))).scalars().first()
+    user = (await db.execute(select(User).where(User.is_active == True, User.cohort_id == cohort_id,
+                                                User.role.in_(("admin", "manager"))).order_by(User.id))).scalars().first()
+    acc = (await db.execute(select(GenerationAccount.member_id, GenerationAccount.username)
+                            .join(Member, Member.id == GenerationAccount.member_id)
+                            .where(Member.cohort_id == cohort_id, Member.is_active.is_(True),
+                                   GenerationAccount.is_active.is_(True)).limit(1))).first()
+    if acc is None:
+        print("  SKIP 계정 있는 기수원 없음")
+        return
+
+    def bearer(claims):
+        return {"Authorization": "Bearer " + jwt.encode(
+            {**claims, "cohort_id": cohort_id, "exp": int(time.time()) + 600},
+            settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)}
+
+    hs = bearer({"sub": user.username, "uid": user.id, "role": "manager"})
+    hm = bearer({"sub": acc.username, "member_id": acc.member_id, "account_type": "generation"})
+    base = "http://localhost:8000/api/v1"
+    mg, an = f"{base}/surveys/manage", f"{base}/notifications/manage/announcements"
+    sids, aids, other = [], [], None
+    try:
+        r = httpx.post(mg, headers=hs, json={"preset_key": "schedule"})
+        assert r.status_code == 201, r.text
+        d = r.json()
+        sids.append(d["id"])
+        sett = {k: d[k] for k in SurveySettings.model_fields} | {"audience": "MEMBERS"}
+        r = httpx.put(f"{mg}/{d['id']}", headers=hs, json={
+            "base_version": d["schema_version"], "title": "__check_survey__", "description": "",
+            "schema": d["schema"], "settings": sett, "acks": []})
+        assert r.status_code == 200, r.text
+        ann = {"title": "__check_ann__", "content": "<p>x</p>", "target": "members", "push": False}
+        r = httpx.post(an, headers=hs, json={**ann, "survey_id": d["id"]})
+        assert r.status_code == 201, r.text
+        aid = r.json()["id"]
+        aids.append(aid)
+        g = httpx.get(f"{base}/notifications/announcements/{aid}", headers=hm).json()
+        sv = g["survey"]
+        assert sv["id"] == d["id"] and sv["question_count"] == 1 and sv["single_question"]["type"] == "multi", g
+        assert sv["is_target"] is False and sv["status"] == "DRAFT", sv  # 응답 받기 전 = 대상 아님
+        assert httpx.post(f"{mg}/{d['id']}/open", headers=hs, json={}).status_code == 200
+        sv = httpx.get(f"{base}/notifications/announcements/{aid}", headers=hm).json()["survey"]
+        assert sv["is_target"] is True and sv["status"] == "OPEN", sv
+        st = next(a for a in httpx.get(an, headers=hs).json() if a["id"] == aid)
+        assert st["survey"]["id"] == d["id"] and st["survey"]["is_target"] is False, st  # MEMBERS 설문 → 운영진 대상 아님
+        print("  OK  설문 붙인 공지: 기수원 상세 요약(질문 1개·OPEN 뒤 is_target), 운영진 목록 요약")
+
+        r = httpx.patch(f"{an}/{aid}", headers=hs, json={**ann, "title": "__check_ann__"})
+        assert r.status_code == 200 and r.json()["survey_id"] == d["id"], r.text
+        oc = (await db.execute(select(Cohort.id).where(Cohort.id != cohort_id).limit(1))).scalar()
+        if oc is not None:
+            other = Survey(cohort_id=oc, title="__check_survey__", public_token=secrets.token_urlsafe(32))
+            db.add(other)
+            await db.commit()
+            r = httpx.post(an, headers=hs, json={**ann, "survey_id": other.id})
+            assert r.status_code == 400, r.text
+            r = httpx.patch(f"{an}/{aid}", headers=hs, json={**ann, "survey_id": other.id})
+            assert r.status_code == 400, r.text
+        assert httpx.post(an, headers=hs, json={**ann, "survey_id": 0}).status_code == 400
+        r = httpx.patch(f"{an}/{aid}", headers=hs, json={**ann, "survey_id": None})
+        assert r.status_code == 200 and r.json()["survey_id"] is None, r.text
+        print("  OK  다른 기수·없는 설문 400, 수정 때 안 보내면 유지·null 이면 떼기")
+    finally:
+        await db.rollback()
+        if aids:
+            await db.execute(Announcement.__table__.delete().where(Announcement.id.in_(aids)))
+        await db.execute(Announcement.__table__.delete().where(Announcement.title == "__check_ann__"))
+        ids = sids + ([other.id] if other is not None and other.id else [])
+        if ids:
+            await db.execute(Survey.__table__.delete().where(Survey.id.in_(ids)))
+        await db.commit()
+
+
 async def main():
     async with AsyncSessionLocal() as db:
         cohort_id = (await db.execute(select(Cohort.id).order_by(Cohort.id.desc()))).scalars().first()
@@ -809,6 +888,9 @@ async def main():
             print("[7] cron task_survey_tick")
             await db.rollback()
             await block_tick(db, cohort_id)
+            print("[8] 공지에 설문 붙이기 (HTTP)")
+            await db.rollback()
+            await block_announcement_http(db)
         finally:
             await db.rollback()  # 위 블록이 만든 행은 전부 버린다
         # rollback 으로 안 지워지는 것 방지: 남은 흔적 확인

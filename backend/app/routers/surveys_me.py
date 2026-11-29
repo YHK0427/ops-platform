@@ -115,7 +115,10 @@ async def my_surveys(db: AsyncSession = Depends(get_db), ctx=Depends(get_respond
     done = await _answered_ids(db, ctx, rows)
     out = {"pending": [], "answered": [], "missed": []}
     for s in rows:
-        item = {"id": s.id, "title": s.title, "status": s.status, "closes_at": s.closes_at, "answered": s.id in done}
+        item = {"id": s.id, "title": s.title, "status": s.status, "closes_at": s.closes_at, "answered": s.id in done,
+                "anonymity": s.anonymity, "allow_edit": s.allow_edit,
+                "question_count": sum(1 for _, q in iter_questions(s.schema or {})
+                                      if not q.get("hidden") and q.get("type") != "info")}
         if s.id in done:
             out["answered"].append(item)
         elif s.status == "CLOSED" or (s.status == "OPEN" and not _is_open(s)):

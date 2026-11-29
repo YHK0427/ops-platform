@@ -47,7 +47,7 @@ async def get_public(token: str, request: Request, db: AsyncSession = Depends(ge
     await guard_request(request.app.state.arq_pool, ip)
     s = await _survey(db, token)
     if s.audience != "ANYONE":
-        return {"login_required": True, "title": s.title}
+        return {"login_required": True, "id": s.id, "title": s.title}  # id: 로그인한 사람을 응답 화면으로 보낼 때
     d = {"id": s.id, "title": s.title, "description": s.description, "status": s.status, "closes_at": s.closes_at,
          "anonymity": s.anonymity, "allow_edit": s.allow_edit, "show_progress": s.show_progress,
          "confirm_message": s.confirm_message, "can_submit": _is_open(s), "name_required": s.anonymity == "NAMED",

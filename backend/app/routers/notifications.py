@@ -31,8 +31,11 @@ from app.deps import (
 )
 from app.models import (
     Announcement, AnnouncementComment, AnnouncementReaction, AnnouncementRead,
-    Member, PushSubscription, User,
+    Member, PushSubscription, Survey, User,
 )
+from app.routers.surveys_me import _VISIBLE as _SURVEY_VISIBLE, _in_audience
+from app.services.survey_answers import RespondentCtx
+from app.services.survey_schema import iter_questions, respondent_view
 from app.services.push import resolve_subscription_ids
 from app.audit_hook import record_manual_event
 
@@ -66,6 +69,7 @@ class AnnouncementIn(BaseModel):
     target_member_ids: list[int] | None = None
     tags: list[str] | None = None
     push: bool = True
+    survey_id: int | None = None  # 붙일 설문 (같은 기수). 수정 때 안 보내면 그대로 둔다
 
 
 class PushIn(BaseModel):
@@ -100,6 +104,9 @@ class AnnouncementOut(BaseModel):
     share_path: str | None = None
     # 순수 조회수 — 연 횟수. '몇 명이 읽었나'(read_count)와는 다른 숫자다.
     view_count: int = 0
+    survey_id: int | None = None
+    # 붙은 설문 요약 {id,title,status,closes_at,question_count,single_question,is_target,deleted} — 상세·운영진 목록만
+    survey: dict | None = None
     model_config = {"from_attributes": True}
 
 
@@ -271,6 +278,33 @@ async def _attach_read_counts(db: AsyncSession, anns: list, cohort_id: int) -> N
             pool_m, pool_s = active_members, staff
         a.read_count = len(m_read & pool_m) + len(s_read & pool_s)
         a.read_total = len(pool_m) + len(pool_s)
+
+
+async def _attach_survey(db: AsyncSession, anns: list, ctx: RespondentCtx) -> None:
+    """붙은 설문 요약을 transient 속성으로. is_target 은 설문 응답 API 와 같은 규칙(_in_audience)으로 본다."""
+    ids = {a.survey_id for a in anns if a.survey_id}
+    rows = {s.id: s for s in (await db.execute(select(Survey).where(Survey.id.in_(ids)))).scalars()} if ids else {}
+    for a in anns:
+        s = rows.get(a.survey_id)
+        if s is None:
+            a.survey = None
+            continue
+        qs = [q for _, q in iter_questions(respondent_view(s.schema)) if q.get("type") != "info"]
+        live = s.status in _SURVEY_VISIBLE and s.snapshot is not None and not s.deleted_at
+        a.survey = {
+            "id": s.id, "title": s.title, "status": s.status, "closes_at": s.closes_at,
+            "deleted": s.deleted_at is not None, "question_count": len(qs),
+            "single_question": qs[0] if len(qs) == 1 else None,
+            "is_target": live and _in_audience(s, ctx),
+        }
+
+
+async def _check_survey(db: AsyncSession, survey_id: int | None, cohort_id: int) -> None:
+    if survey_id is None:
+        return
+    s = await db.get(Survey, survey_id)
+    if s is None or s.cohort_id != cohort_id or s.deleted_at is not None:
+        raise HTTPException(status_code=400, detail="이 기수의 설문만 붙일 수 있어요")
 
 
 async def _bump_view(db: AsyncSession, ann_id: int) -> None:
@@ -501,6 +535,7 @@ async def member_announcement_detail(
     await _attach_reactions(db, [ann], mid)
     _attach_share([ann])
     await db.refresh(ann)
+    await _attach_survey(db, [ann], RespondentCtx(kind="MEMBER", member_id=mid, cohort_id=cohort_id))
     return ann
 
 
@@ -750,6 +785,7 @@ async def list_announcements(
     await _attach_reactions(db, anns, viewer_user_id=urow.id if urow else None)
     await _attach_read_counts(db, anns, cohort_id)
     _attach_share(anns)
+    await _attach_survey(db, anns, RespondentCtx(kind="USER", user_id=urow.id if urow else None, cohort_id=cohort_id))
     return anns
 
 
@@ -792,6 +828,7 @@ async def create_announcement(
         )).scalars().all()
         if not valid:
             raise HTTPException(status_code=400, detail="대상 멤버를 선택하세요 (현재 기수)")
+    await _check_survey(db, body.survey_id, cohort_id)
     # 작성자 표기 = 이름 · 부서 (username 대신)
     u = await resolve_current_user_row(db, user)
     author = (u.display_name + (f" · {u.department}" if u and u.department else "")) if u else user["username"]
@@ -799,7 +836,7 @@ async def create_announcement(
         cohort_id=cohort_id, kind=body.kind, title=body.title, content=body.content,
         target=body.target, target_member_ids=body.target_member_ids,
         tags=_clean_tags(body.tags), created_by=author, author_username=user["username"], pushed=False,
-        content_updated_at=datetime.now(timezone.utc),
+        content_updated_at=datetime.now(timezone.utc), survey_id=body.survey_id,
     )
     db.add(ann)
     await db.commit()
@@ -839,6 +876,9 @@ async def update_announcement(
     ann.target = body.target
     ann.target_member_ids = body.target_member_ids
     ann.tags = _clean_tags(body.tags)
+    if "survey_id" in body.model_fields_set and body.survey_id != ann.survey_id:
+        await _check_survey(db, body.survey_id, cohort_id)
+        ann.survey_id = body.survey_id
     ann.updated_at = datetime.now(timezone.utc)
     if content_changed:
         ann.content_updated_at = ann.updated_at
