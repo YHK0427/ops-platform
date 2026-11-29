@@ -1,4 +1,5 @@
 """설문 schema 검증·분기 경로 (순수 함수, DB 없음)."""
+import copy
 import re
 
 QUESTION_TYPES = frozenset(
@@ -18,22 +19,69 @@ def find_question(schema, qid):
     return next((q for _, q in iter_questions(schema) if q.get("id") == qid), None)
 
 
-def _page_targets(pages, i):
-    """페이지 i에서 갈 수 있는 대상 page_id / 'submit' 목록 (next + 선택지 goto)."""
-    page = pages[i]
-    out = [_next_of(pages, i)]
+def _live_gotos(page):
+    """walk_path와 검증이 공유하는 '유효한 goto': 숨김 질문·지운 선택지 제외, single/dropdown만."""
     for q in page.get("questions", []):
-        for o in q.get("config", {}).get("options") or []:
-            if o.get("goto"):
-                out.append(o["goto"])
-    return out
+        if q.get("hidden") or q.get("type") not in ("single", "dropdown"):
+            continue
+        for o in (q.get("config") or {}).get("options") or []:
+            if o.get("goto") and not o.get("deleted"):
+                yield q, o
+
+
+def _next_of(pages, i):
+    nxt = pages[i].get("next") or {"type": "next"}
+    if nxt.get("type") == "page":
+        return nxt.get("page_id")
+    if nxt.get("type") == "submit":
+        return "submit"
+    return pages[i + 1]["id"] if i + 1 < len(pages) else "submit"
+
+
+def _page_targets(pages, i):
+    """페이지 i에서 갈 수 있는 대상 목록 (next + 유효한 선택지 goto)."""
+    return [_next_of(pages, i)] + [o["goto"] for _, o in _live_gotos(pages[i])]
+
+
+def _is_num(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def _normalize(schema):
+    """구조가 깨졌으면 오류 문구, 아니면 None. config/options/questions를 dict/list로 정규화(제자리)."""
+    if not isinstance(schema, dict) or not isinstance(schema.get("pages"), list) or not schema["pages"]:
+        return "페이지가 없습니다."
+    for p in schema["pages"]:
+        if not isinstance(p, dict):
+            return "페이지 형식 오류"
+        if p.get("questions") is None:
+            p["questions"] = []
+        if not isinstance(p["questions"], list):
+            return f"questions 형식 오류: {p.get('id')!r}"
+        if p.get("next") is not None and not isinstance(p["next"], dict):
+            return f"페이지 next 형식 오류: {p.get('id')!r}"
+        for q in p["questions"]:
+            if not isinstance(q, dict):
+                return "질문 형식 오류"
+            if q.get("config") is None:
+                q["config"] = {}
+            if not isinstance(q["config"], dict):
+                return f"config 형식 오류: {q.get('id')!r}"
+            if q["config"].get("options") is None:
+                q["config"]["options"] = []
+            opts = q["config"]["options"]
+            if not isinstance(opts, list) or not all(isinstance(o, dict) for o in opts):
+                return f"선택지 형식 오류: {q.get('id')!r}"
+    return None
 
 
 def validate_schema(schema):
+    schema = copy.deepcopy(schema)  # 정규화가 입력을 바꾸지 않도록
+    bad = _normalize(schema)
+    if bad:
+        return [bad]
+    pages = schema["pages"]
     errs = []
-    pages = schema.get("pages") or []
-    if not pages:
-        return ["페이지가 없습니다."]
     seen = set()
 
     def check_id(x, prefix):
@@ -41,42 +89,65 @@ def validate_schema(schema):
             errs.append(f"ID 형식 오류: {x!r}")
         elif x in seen:
             errs.append(f"ID 중복: {x}")
-        seen.add(x)
+        else:
+            seen.add(x)
 
     same_team = set()
     for p in pages:
         check_id(p.get("id"), "p")
-        if (p.get("next") or {}).get("type", "next") not in _NEXT_TYPES:
-            errs.append(f"페이지 next 종류 오류: {p.get('id')}")
-        for q in p.get("questions", []):
+        nxt = p.get("next") or {}
+        if nxt.get("type", "next") not in _NEXT_TYPES:
+            errs.append(f"페이지 next 종류 오류: {p.get('id')!r}")
+        elif nxt.get("type") == "page" and not isinstance(nxt.get("page_id"), str):
+            errs.append(f"페이지 {p.get('id')!r}의 next에 이동할 page_id가 없습니다.")
+        for q in p["questions"]:
             check_id(q.get("id"), "q")
-            t, c = q.get("type"), q.get("config") or {}
-            if t not in QUESTION_TYPES:
-                errs.append(f"질문 종류 오류: {q.get('id')} ({t})")
-            for o in c.get("options") or []:
+            t, c = q.get("type"), q["config"]
+            if not isinstance(t, str) or t not in QUESTION_TYPES:
+                errs.append(f"질문 종류 오류: {q.get('id')!r} ({t!r})")
+            for o in c["options"]:
                 check_id(o.get("id"), "o")
-            if t == "multi" and c.get("min") is not None and c.get("max") is not None and c["min"] > c["max"]:
-                errs.append(f"복수선택 min이 max보다 큽니다: {q.get('id')}")
-            if t == "scale" and not c.get("min", 1) < c.get("max", 5):
-                errs.append(f"척도 min은 max보다 작아야 합니다: {q.get('id')}")
-            if t == "file" and (c.get("max_mb") or 0) > 50:
-                errs.append(f"파일 최대 용량은 50MB입니다: {q.get('id')}")
+                if o.get("goto") is not None and not isinstance(o["goto"], str):
+                    errs.append(f"선택지 goto 형식 오류: {o.get('id')!r}")
+            mn, mx = c.get("min"), c.get("max")
+            if t == "multi" and mn is not None and mx is not None:
+                if not (_is_num(mn) and _is_num(mx)):
+                    errs.append(f"복수선택 min/max는 숫자여야 합니다: {q.get('id')!r}")
+                elif mn > mx:
+                    errs.append(f"복수선택 min이 max보다 큽니다: {q.get('id')!r}")
+            if t == "scale":
+                lo, hi = (1 if mn is None else mn), (5 if mx is None else mx)
+                if not (_is_num(lo) and _is_num(hi)):
+                    errs.append(f"척도 min/max는 숫자여야 합니다: {q.get('id')!r}")
+                elif not lo < hi:
+                    errs.append(f"척도 min은 max보다 작아야 합니다: {q.get('id')!r}")
+            if t == "file":
+                mb = c.get("max_mb")
+                if mb is not None and not _is_num(mb):
+                    errs.append(f"파일 max_mb는 숫자여야 합니다: {q.get('id')!r}")
+                elif (mb or 0) > 50:
+                    errs.append(f"파일 최대 용량은 50MB입니다: {q.get('id')!r}")
             ps = c.get("people_source")
             src = c if t == "people" else (ps if isinstance(ps, dict) else {})
             if src.get("source") == "SAME_TEAM":
-                same_team.add(src.get("session_id"))
+                sid = src.get("session_id")
+                same_team.add(sid if isinstance(sid, (str, int)) else repr(sid))
     if len(same_team) > 1:
         errs.append("같은 팀 질문의 회차(session_id)는 설문 내에서 하나만 쓸 수 있습니다.")
 
-    ids = {p.get("id") for p in pages}
+    ids = {p["id"] for p in pages if isinstance(p.get("id"), str)}
     graph = {}
     for i, p in enumerate(pages):
-        graph[p.get("id")] = _page_targets(pages, i)
-        for tgt in graph[p.get("id")]:
+        pid = p.get("id")
+        tg = [t for t in _page_targets(pages, i) if isinstance(t, str)]
+        if isinstance(pid, str) and pid not in graph:
+            graph[pid] = tg
+        for tgt in tg:
             if tgt != "submit" and tgt not in ids:
-                errs.append(f"이동 대상 페이지가 없습니다: {tgt}")
+                errs.append(f"페이지 {pid!r}의 이동 대상 페이지가 없습니다: {tgt}")
 
     state = {}  # 1=방문중 2=완료
+
     def dfs(n):
         state[n] = 1
         for m in graph.get(n, []):
@@ -87,6 +158,7 @@ def validate_schema(schema):
                     return True
         state[n] = 2
         return False
+
     if any(dfs(n) for n in graph if n not in state):
         errs.append("분기 순환이 있습니다.")
     return errs
@@ -94,29 +166,18 @@ def validate_schema(schema):
 
 def walk_path(schema, answers):
     pages = schema.get("pages") or []
+    if not pages:
+        return []
     by_id = {p["id"]: i for i, p in enumerate(pages)}
     path, cur = [], 0
     while cur is not None and len(path) <= len(pages):
         page = pages[cur]
         path.append(page["id"])
         target = None
-        for q in page.get("questions", []):  # 마지막 질문의 goto가 우선
-            if q.get("hidden") or q.get("type") not in ("single", "dropdown"):
-                continue
-            oid = (answers.get(q["id"]) or {}).get("option")
-            for o in q.get("config", {}).get("options") or []:
-                if o.get("id") == oid and not o.get("deleted") and o.get("goto"):
-                    target = o["goto"]
+        for q, o in _live_gotos(page):  # 마지막 질문의 goto가 우선
+            if o.get("id") == (answers.get(q["id"]) or {}).get("option"):
+                target = o["goto"]
         if target is None:
             target = _next_of(pages, cur)
         cur = None if target == "submit" else by_id.get(target)
     return path
-
-
-def _next_of(pages, i):
-    nxt = pages[i].get("next") or {"type": "next"}
-    if nxt.get("type") == "page":
-        return nxt.get("page_id")
-    if nxt.get("type") == "submit":
-        return "submit"
-    return pages[i + 1]["id"] if i + 1 < len(pages) else "submit"

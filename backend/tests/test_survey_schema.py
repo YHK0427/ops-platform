@@ -72,3 +72,49 @@ def test_misc_rejected():
         assert validate_schema({"pages": [page("p_aa", [qq])]})
     bad = {"pages": [page("p_aa", [], {"type": "page", "page_id": "p_zz"})]}
     assert validate_schema(bad)
+
+
+def _opts(*gotos, **kw):
+    return [dict({"id": f"o_{i}x", "label": "l", "goto": g}, **kw) for i, g in enumerate(gotos)]
+
+
+def test_deleted_option_goto_ignored():
+    s = {"pages": [page("p_aa", [q("q_aa", "single", options=_opts("p_zz", "p_aa", deleted=True))]),
+                   page("p_bb", [])]}
+    assert validate_schema(s) == []
+    assert walk_path(s, {"q_aa": {"option": "o_0x"}}) == ["p_aa", "p_bb"]
+
+
+def test_hidden_question_goto_ignored():
+    hq = q("q_aa", "single", options=_opts("p_zz"))
+    hq["hidden"] = True
+    assert validate_schema({"pages": [page("p_aa", [hq]), page("p_bb", [])]}) == []
+    live = q("q_aa", "single", options=_opts("p_zz"))
+    assert has(validate_schema({"pages": [page("p_aa", [live])]}), "이동 대상")
+
+
+def test_malformed_input_returns_errors():
+    bad = [
+        {"pages": [page(["p_aa"], [])]},
+        {"pages": [page("p_aa", [q(["q_aa"])])]},
+        {"pages": [page("p_aa", [q("q_aa", "scale", min="1", max="5")])]},
+        {"pages": [page("p_aa", [q("q_aa", "multi", min="1", max=2)])]},
+        {"pages": [page("p_aa", [q("q_aa", "single", options=["x"])])]},
+        {"pages": [page("p_aa", [{"id": "q_aa", "type": "short", "config": "x"}])]},
+        {"pages": [page("p_aa", [q("q_aa", "file", max_mb="big")])]},
+        {"pages": [page("p_aa", [], {"type": "page"})]},
+        {"pages": "x"},
+        {"pages": []},
+    ]
+    for s in bad:
+        errs = validate_schema(s)
+        assert errs and all(isinstance(e, str) for e in errs), s
+    assert not any("None" in e for e in validate_schema(bad[8]))
+
+
+def test_walk_path_empty():
+    assert walk_path({"pages": []}, {}) == []
+
+
+def test_scale_none_bound_does_not_raise():
+    assert validate_schema({"pages": [page("p_aa", [q("q_aa", "scale", min=None, max=3)])]}) == []
