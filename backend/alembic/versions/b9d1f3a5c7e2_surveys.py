@@ -39,7 +39,7 @@ def upgrade() -> None:
         sa.Column('closes_at', TS, nullable=True),
         sa.Column('max_responses', sa.Integer(), nullable=True),
         sa.Column('remind_hours', sa.Integer(), nullable=True, server_default='3'),
-        sa.Column('allow_edit', sa.Boolean(), nullable=False, server_default='false'),
+        sa.Column('allow_edit', sa.Boolean(), nullable=False, server_default='true'),
         sa.Column('one_per_person', sa.Boolean(), nullable=False, server_default='true'),
         sa.Column('shuffle_questions', sa.Boolean(), nullable=False, server_default='false'),
         sa.Column('show_progress', sa.Boolean(), nullable=False, server_default='true'),

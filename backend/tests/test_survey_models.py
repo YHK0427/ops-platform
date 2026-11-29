@@ -37,3 +37,9 @@ def test_participation_unique_and_announcement_fk():
                for i in SurveyParticipation.__table_args__)
     (fk,) = Announcement.__table__.c.survey_id.foreign_keys
     assert fk.ondelete == "SET NULL"
+
+
+def test_survey_bool_defaults_on():
+    c = Survey.__table__.c
+    assert c.allow_edit.server_default.arg == "true"
+    assert c.one_per_person.server_default.arg == "true"

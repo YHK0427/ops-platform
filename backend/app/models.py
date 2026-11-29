@@ -699,7 +699,7 @@ class Survey(Base):
     closes_at = Column(TIMESTAMP(timezone=True), nullable=True)
     max_responses = Column(Integer, nullable=True)
     remind_hours = Column(Integer, nullable=True, server_default="3")
-    allow_edit = Column(Boolean, nullable=False, server_default="false")
+    allow_edit = Column(Boolean, nullable=False, server_default="true")
     one_per_person = Column(Boolean, nullable=False, server_default="true")
     shuffle_questions = Column(Boolean, nullable=False, server_default="false")
     show_progress = Column(Boolean, nullable=False, server_default="true")

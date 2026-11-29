@@ -32,6 +32,7 @@ async def block_tables(db, cohort_id, member_id):
     db.add(survey)
     await db.flush()
     assert survey.status == "DRAFT" and survey.audience == "MEMBERS_STAFF" and survey.anonymity == "NAMED"
+    assert survey.allow_edit is True and survey.one_per_person is True
     assert survey.schema_version == 1 and survey.remind_hours == 3
 
     # 잘못된 enum 값은 CHECK 에서 막힌다
