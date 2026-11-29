@@ -13,7 +13,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.config import settings
 from app.logging_config import setup_logging
-from app.routers import assignments, auth, cohorts, crawler, evaluation, generation, live_feedback, members, sessions, ledger, scoring, team_building, notifications, dev_feedback, audit_log, infra_status, patch_notes, share, excuses, session_votes, penalty_rules
+from app.routers import assignments, auth, cohorts, crawler, evaluation, generation, live_feedback, members, sessions, ledger, scoring, team_building, notifications, dev_feedback, audit_log, infra_status, patch_notes, share, excuses, session_votes, penalty_rules, surveys_manage
 import app.audit_hook  # noqa: F401 — import 시 SQLAlchemy Session에 after_flush 훅 등록
 import app.roster_hook  # noqa: F401 — 출결 명단 변경 → 실시간 피드백 보드 알림
 
@@ -136,6 +136,7 @@ app.include_router(infra_status.router, prefix="/api/v1")
 app.include_router(excuses.portal_router, prefix="/api/v1")
 app.include_router(excuses.router, prefix="/api/v1")
 app.include_router(session_votes.router, prefix="/api/v1")
+app.include_router(surveys_manage.router, prefix="/api/v1")
 # 공개(무로그인) 채점 폼 — 인증 의존성 없음. 라우터 내부에서 public_token + 레이트리밋으로 방어.
 app.include_router(scoring.public_router, prefix="/api/v1")
 

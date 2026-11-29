@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class SurveySettings(BaseModel):
@@ -47,6 +47,17 @@ class SurveyOut(SurveySettings):
     schema_version: int
     preset_key: Optional[str] = None
     public_token: Optional[str] = None
+
+    # ORM 행의 NULL 컬럼을 기본값으로 (audience_*_ids, confirm_message, description)
+    @field_validator("audience_member_ids", "audience_user_ids", mode="before")
+    @classmethod
+    def _none_list(cls, v):
+        return [] if v is None else v
+
+    @field_validator("confirm_message", "description", mode="before")
+    @classmethod
+    def _none_str(cls, v):
+        return "" if v is None else v
 
 
 class ResponseIn(BaseModel):

@@ -341,6 +341,13 @@ def require_staff(user: dict = Depends(get_current_user)) -> dict:
     return user
 
 
+def require_staff_or_viewer(user: dict = Depends(get_current_user)) -> dict:
+    """admin·manager·viewer — 읽기 전용 조회용 (scoring_only 차단)"""
+    if user["role"] not in ("admin", "manager", "viewer"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="운영진 권한이 필요합니다")
+    return user
+
+
 def require_scoring_staff(user: dict = Depends(get_current_user)) -> dict:
     """admin·manager 또는 scoring_only(외부 임시 · 심사 전용) — 심사 라우터 전용.
 
