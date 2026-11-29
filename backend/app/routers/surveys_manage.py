@@ -22,7 +22,7 @@ from app.schemas.survey import SurveyCreate, SurveyOut, SurveySave, SurveySettin
 from app.services.merit import apply_merit, revert_ledger
 from app.services.survey_diff import apply_acks, classify
 from app.services.survey_identity import anon_key
-from app.services.survey_results import aggregate, answer_text, reward_preview
+from app.services.survey_results import aggregate, answer_text, reward_preview, safe_cell
 from app.services.survey_presets import PRESETS
 from app.services.survey_roster import build_snapshot
 from app.services.survey_schema import iter_questions, validate_schema
@@ -519,10 +519,10 @@ async def _nonrespondents(db, s: Survey, rows) -> list[dict]:
         dm, du = {p.member_id for p in ps if p.member_id}, {p.user_id for p in ps if p.user_id}
     mm = [m for m in mids if m not in dm]
     uu = [u for u in uids if u not in du]
-    mn = dict((await db.execute(select(Member.id, Member.name).where(Member.id.in_(mm)))).all()) if mm else {}
-    un = dict((await db.execute(select(User.id, User.display_name).where(User.id.in_(uu)))).all()) if uu else {}
-    return ([{"kind": "MEMBER", "id": m, "name": mn.get(m, str(m))} for m in mm]
-            + [{"kind": "USER", "id": u, "name": un.get(u, str(u))} for u in uu])
+    mn = dict((await db.execute(select(Member.id, Member.name).where(Member.id.in_(mm), Member.is_active.is_(True)))).all()) if mm else {}
+    un = dict((await db.execute(select(User.id, User.display_name).where(User.id.in_(uu), User.is_active.is_(True)))).all()) if uu else {}
+    return ([{"kind": "MEMBER", "id": m, "name": mn[m]} for m in mm if m in mn]  # 비활성은 제외
+            + [{"kind": "USER", "id": u, "name": un[u]} for u in uu if u in un])
 
 
 async def _names(db, cohort_id, rows, with_respondents=True):
@@ -634,13 +634,13 @@ async def export_xlsx(sid: int, db: AsyncSession = Depends(get_db), cohort_id: i
     wb = Workbook()
     ws = wb.active
     ws.title = "응답"
-    ws.append((["이름", "구분", "제출 시각"] if named else ["번호", "제출 날짜"])
-              + [q.get("title", "") + (" (숨김)" if q.get("hidden") else "") for q in qs])
+    ws.append([safe_cell(c) for c in (["이름", "구분", "제출 시각"] if named else ["번호", "제출 날짜"])
+               + [q.get("title", "") + (" (숨김)" if q.get("hidden") else "") for q in qs]])
     for i, r in enumerate(rows, 1):
         head = ([mn.get(r.member_id) or un.get(r.user_id) or r.guest_name or "", r.respondent_kind,
                  r.submitted_at.astimezone(_KST).strftime("%Y-%m-%d %H:%M") if r.submitted_at else ""]
                 if named else [i, _date(r)])
-        ws.append(head + [answer_text(q, (r.answers or {}).get(q["id"]), mn, un) for q in qs])
+        ws.append([safe_cell(c) for c in head + [answer_text(q, (r.answers or {}).get(q["id"]), mn, un) for q in qs]])
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
@@ -683,9 +683,10 @@ async def give_rewards(sid: int, body: RewardsIn, db: AsyncSession = Depends(get
         raise HTTPException(409, "이미 상점을 준 질문이에요")
     want = {m for i in body.items for m in i.member_ids}
     members = {m.id: m for m in (await db.execute(select(Member).where(
-        Member.id.in_(want), Member.cohort_id == cohort_id).with_for_update())).scalars().all()}
+        Member.id.in_(want), Member.cohort_id == cohort_id, Member.is_active.is_(True))
+        .order_by(Member.id).with_for_update())).scalars().all()}
     if set(members) != want:
-        raise HTTPException(400, "이 기수 사람이 아닌 대상이 있어요")
+        raise HTTPException(400, "이 기수의 활성 기수원이 아닌 대상이 있어요")
     me = await resolve_current_user_row(db, user)
     out = []
     try:
@@ -698,8 +699,10 @@ async def give_rewards(sid: int, body: RewardsIn, db: AsyncSession = Depends(get
             await db.flush()
             out.append({"reward_id": rw.id, "question_id": it.question_id, "member_ids": mids})
         await db.commit()
-    except IntegrityError:
+    except IntegrityError as e:
         await db.rollback()
+        if "uq_survey_reward_active" not in str(e.orig):
+            raise
         raise HTTPException(409, "이미 상점을 준 질문이에요")
     return {"given": out}
 

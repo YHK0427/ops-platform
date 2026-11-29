@@ -389,8 +389,8 @@ async def block_anon_http(db):
         # 완전 익명: 식별값 없음, 참여 기록 2행, 수정 불가
         s2, _ = await make("blank", text_q, anonymity="ANON_STRICT", audience="SELECTED",
                             audience_member_ids=[a, b], audience_user_ids=[], allow_edit=True)
-        for h in (ha, hb):
-            r = httpx.put(f"{me}/{s2}/response", headers=h, json={"answers": {"q_text01": {"text": "hi"}}})
+        for h, txt in ((ha, "hi"), (hb, "=1+1")):
+            r = httpx.put(f"{me}/{s2}/response", headers=h, json={"answers": {"q_text01": {"text": txt}}})
             assert r.status_code == 200, r.text
         r = httpx.put(f"{me}/{s2}/response", headers=ha, json={"answers": {"q_text01": {"text": "again"}}})
         assert r.status_code == 409 and "수정할 수 없어요" in r.text, r.text
@@ -490,6 +490,10 @@ async def block_anon_http(db):
             ws = load_workbook(io.BytesIO(x.content)).active
             head = [c.value for c in ws[1]]
             assert "이름" not in head and "제출 시각" not in head and "제출 날짜" in head and ws.max_row == 3, head
+            cells = [c for row in ws.iter_rows() for c in row]
+            assert not any(c.data_type == "f" for c in cells), "수식 셀이 있으면 안 됨"
+            if sv == s2:
+                assert any(c.value == "'=1+1" and c.data_type == "s" for c in cells), [c.value for c in cells]
         print("  OK  익명 결과: 미응답자에 응답자 없음, 응답 목록에 식별값 없음, 엑셀 헤더에 이름·제출 시각 없음")
 
         pv = httpx.get(f"{mg}/{s1}/rewards/preview", headers=hs).json()

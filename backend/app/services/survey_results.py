@@ -110,14 +110,23 @@ def _reward_n(q):
     return cfg.get("count") or 1
 
 
-def _top(votes, n):
-    """votes {id: 표} -> rows. 상위 n 과 같은 표(경계 동점)는 모두 checked, 동점이면 tie."""
-    ranked = sorted(((m, v) for m, v in votes.items() if v > 0), key=lambda x: (-x[1], x[0]))
+def _top(items, n):
+    """items [(id, 표, 동점키)] -> rows. 동점키(큰 쪽이 위)가 상위 n 의 마지막과 같은 사람(경계 동점)은 모두 checked, tie."""
+    ranked = sorted(((m, v, k) for m, v, k in items if v > 0), key=lambda x: (tuple(-z for z in x[2]), x[0]))
     if not ranked:
         return []
-    cut = ranked[min(n, len(ranked)) - 1][1]
-    inc = sum(1 for _, v in ranked if v >= cut)
-    return [{"member_id": m, "votes": v, "checked": v >= cut, "tie": v == cut and inc > n} for m, v in ranked]
+    cut = ranked[min(n, len(ranked)) - 1][2]
+    inc = sum(1 for _, _, k in ranked if k >= cut)
+    return [{"member_id": m, "votes": v, "checked": k >= cut, "tie": k == cut and inc > n} for m, v, k in ranked]
+
+
+def _count_items(votes):
+    return [(m, v, (v,)) for m, v in votes.items()]
+
+
+def _rank_items(ranking):
+    # 순위표 기준: 점수 > 1위 표 수 > 평균 순위(낮을수록 위). 셋 다 같을 때만 동점
+    return [(r["key"], r["score"], (r["score"], r["first"], -r["avg"])) for r in ranking]
 
 
 def reward_preview(schema: dict, responses: list[dict], snapshot: dict) -> list[dict]:
@@ -135,12 +144,12 @@ def reward_preview(schema: dict, responses: list[dict], snapshot: dict) -> list[
             rows, by = [], a.get("by_team") or {}
             for tid in teams or by:
                 tid = str(tid)
-                votes = by.get(tid) or {} if q["type"] == "people" else {r["key"]: r["score"] for r in by.get(tid) or []}
-                rows += [{**r, "team_id": int(tid)} for r in _top(votes, 1)]
+                its = _count_items(by.get(tid) or {}) if q["type"] == "people" else _rank_items(by.get(tid) or [])
+                rows += [{**r, "team_id": int(tid)} for r in _top(its, 1)]
             item.update(kind="team", rows=rows)
         else:
-            votes = a["counts"] if q["type"] == "people" else {r["key"]: r["score"] for r in a["ranking"]}
-            item.update(kind="top", rows=_top(votes, _reward_n(q)))
+            its = _count_items(a["counts"]) if q["type"] == "people" else _rank_items(a["ranking"])
+            item.update(kind="top", rows=_top(its, _reward_n(q)))
         out.append(item)
     return out
 
@@ -178,3 +187,8 @@ def answer_text(q: dict, a: dict | None, mnames: dict, unames: dict) -> str:
     if t == "file":
         return f"파일 {len(a.get('file_ids') or [])}개"
     return ""
+
+
+def safe_cell(v):
+    """엑셀 수식 주입 방지 — = + - @ 탭 CR 로 시작하는 문자열은 앞에 ' 를 붙인다."""
+    return "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r") else v

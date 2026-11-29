@@ -57,3 +57,40 @@ def test_rank_aggregate_order():
     assert r["ranking"][0]["score"] == 5 and r["ranking"][0]["first"] == 2
     p = reward_preview(_schema(q), rs, {})[0]
     assert [x["member_id"] for x in p["rows"] if x["checked"]] == [2]
+
+
+def _rank_q(src="COHORT"):
+    return {"id": "q1", "type": "rank", "title": "t", "config": {"top_n": 2, "people_source": {"source": src}}}
+
+
+def _ro(*orders, team=None):
+    return [{"answers": {"q1": {"order": o}}, "team_id": team} for o in orders]
+
+
+# 점수 A=B=4, B 가 1위 2번·A 는 1번
+_TIE_BY_FIRST = [[1, 7], [8, 1], [9, 1], [2, 10], [2, 11]]
+
+
+def test_rank_preview_score_tie_broken_by_first():
+    p = reward_preview(_schema(_rank_q()), _ro(*_TIE_BY_FIRST), {})[0]
+    assert [(r["member_id"], r["checked"], r["tie"]) for r in p["rows"][:2]] == [(2, True, False), (1, False, False)]
+
+
+def test_rank_preview_full_tie_both_checked():
+    p = reward_preview(_schema(_rank_q()), _ro([1, 2], [2, 1]), {})[0]
+    assert [(r["member_id"], r["checked"], r["tie"]) for r in p["rows"]] == [(1, True, True), (2, True, True)]
+
+
+def test_rank_preview_same_team():
+    rs = _ro(*_TIE_BY_FIRST, team=10) + _ro([4, 5], [5, 4], team=11)
+    p = reward_preview(_schema(_rank_q("SAME_TEAM")), rs, {"teams": {"10": [1, 2], "11": [4, 5]}})[0]
+    t10 = [(r["member_id"], r["tie"]) for r in p["rows"] if r["team_id"] == 10 and r["checked"]]
+    t11 = [(r["member_id"], r["tie"]) for r in p["rows"] if r["team_id"] == 11 and r["checked"]]
+    assert t10 == [(2, False)] and t11 == [(4, True), (5, True)]
+
+
+def test_safe_cell_neutralizes_formulas():
+    from app.services.survey_results import safe_cell
+    for v in ("=1+1", "+1", "-1", "@SUM(A1)", "\t=x", "\r=x"):
+        assert safe_cell(v).startswith("'")
+    assert safe_cell("hello") == "hello" and safe_cell(3) == 3 and safe_cell("") == ""
