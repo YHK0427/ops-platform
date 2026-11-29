@@ -201,11 +201,12 @@ function SurveyTab() {
                 return (
                     <button key={s.id} onClick={() => open(s)}
                         className="w-full flex flex-col gap-1.5 rounded-2xl border border-gray-200 bg-white p-3.5 text-left shadow-sm active:scale-[0.99] transition-transform">
-                        {(s.status === "PAUSED" || s.closes_at || s.anonymity !== "NAMED") && (
+                        {(s.status === "PAUSED" || s.closes_at || s.anonymity !== "NAMED" || s.team) && (
                             <span className="flex flex-wrap gap-1.5">
                                 {s.status === "PAUSED" && <span className={`${chip} bg-gray-100 text-gray-600`}>잠시 멈춤</span>}
                                 {s.closes_at && <span className={`${chip} ${soon ? "bg-rose-100 text-rose-700" : "bg-gray-100 text-gray-700"}`}>{dDay(s.closes_at)}</span>}
                                 {s.anonymity !== "NAMED" && <span className={`${chip} bg-violet-100 text-violet-700`}>{s.anonymity === "ANON" ? "익명" : "완전 익명"}</span>}
+                                {s.team && <span className={`${chip} bg-gray-100 text-gray-700`}>{s.team}</span>}
                             </span>
                         )}
                         <span className="font-bold text-[15px] text-gray-900 break-words">{s.title}</span>

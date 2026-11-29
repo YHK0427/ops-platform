@@ -191,6 +191,8 @@ export interface MySurveyItem {
     anonymity: Anonymity;
     allow_edit: boolean;
     question_count: number;
+    /** 팀별 설문이면 내 팀 이름 */
+    team?: string | null;
 }
 export interface MySurveyList {
     pending: MySurveyItem[];
@@ -222,6 +224,8 @@ export interface RespondentSurvey {
     can_submit: boolean;
     schema: SurveySchema;
     candidates: Record<string, Candidate[]>;
+    /** 팀별 설문이면 내 팀 이름 */
+    team?: string | null;
     submitted: boolean | null;
     my_response: MyResponse | null;
     schema_version?: number;

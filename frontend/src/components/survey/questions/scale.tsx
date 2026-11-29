@@ -24,7 +24,7 @@ export function Answer({ q, value, onChange, error }: AnswerProps) {
                 {nums.map((n) => (
                     <button key={n} type="button" role="radio" aria-checked={cur === n}
                         onClick={() => onChange(cur === n ? undefined : { value: n })}
-                        className={cn("h-11 min-w-[44px] rounded-md border px-3 text-base font-medium tabular-nums",
+                        className={cn("h-11 min-w-[44px] flex-1 rounded-md border px-3 text-base font-medium tabular-nums",
                             cur === n ? "border-[var(--color-accent)] bg-[var(--color-accent)] text-white" : "border-[var(--color-border)]")}>
                         {n}
                     </button>

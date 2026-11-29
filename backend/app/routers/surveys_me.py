@@ -3,6 +3,7 @@ import json
 import os
 import uuid
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
@@ -10,7 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.deps import get_db, get_respondent
-from app.models import Member, Survey, SurveyFile, SurveyParticipation, SurveyResponse, User
+from app.models import Member, Survey, SurveyFile, SurveyParticipation, SurveyResponse, Team, User
 from app.services.portal_excuse import sniff_type
 from app.services.survey_access import VISIBLE as _VISIBLE, in_audience as _in_audience, rid as _rid, view_rng
 from app.services.survey_answers import AnswerError, clean_answers
@@ -100,10 +101,14 @@ async def my_surveys(db: AsyncSession = Depends(get_db), ctx=Depends(get_respond
         Survey.snapshot.is_not(None)).order_by(Survey.id.desc()))).scalars().all()
     rows = [s for s in rows if _in_audience(s, ctx)]
     done = await _answered_ids(db, ctx, rows)
+    # 팀별 설문이면 내 팀 이름 (목록 칩)
+    my_team = {s.id: team_of(s.snapshot or {}, ctx.member_id) for s in rows if ctx.kind == "MEMBER" and s.team_session_id}
+    tids = {t for t in my_team.values() if t}
+    tname = dict((await db.execute(select(Team.id, Team.name).where(Team.id.in_(tids)))).all()) if tids else {}
     out = {"pending": [], "answered": [], "missed": []}
     for s in rows:
         item = {"id": s.id, "title": s.title, "status": s.status, "closes_at": s.closes_at, "answered": s.id in done,
-                "anonymity": s.anonymity, "allow_edit": s.allow_edit,
+                "anonymity": s.anonymity, "allow_edit": s.allow_edit, "team": tname.get(my_team.get(s.id)),
                 "question_count": sum(1 for _, q in iter_questions(s.schema or {})
                                       if not q.get("hidden") and q.get("type") != "info")}
         if s.id in done:
@@ -149,7 +154,10 @@ async def get_my_survey(sid: int, db: AsyncSession = Depends(get_db), ctx=Depend
          "anonymity": s.anonymity, "allow_edit": s.allow_edit, "show_progress": s.show_progress,
          "confirm_message": s.confirm_message, "schema_version": s.schema_version, "can_submit": _is_open(s),
          "schema": respondent_view(s.schema, s.shuffle_questions, view_rng(s, f"{ctx.kind}:{_rid(ctx)}")),
-         "candidates": await _candidate_names(db, s, ctx)}
+         "candidates": await _candidate_names(db, s, ctx), "team": None}
+    tid = team_of(s.snapshot or {}, ctx.member_id) if ctx.kind == "MEMBER" and s.team_session_id else None
+    if tid:
+        d["team"] = (await db.execute(select(Team.name).where(Team.id == tid))).scalar()
     if s.anonymity != "NAMED" and ctx.preview:  # 운영진 미리보기로 익명 응답자의 답을 엿보지 못하게
         d["submitted"], d["my_response"] = None, None
     elif s.anonymity == "ANON_STRICT":  # 내 답은 찾을 수 없다 — 냈는지만
@@ -230,7 +238,8 @@ async def save_response(db, s, body, ctx):
         elif s.anonymity == "ANON":
             r.anon_key = _akey(s, ctx)
         else:  # 완전 익명: 식별값·시각·수정 기록 없음, 날짜만
-            r.submitted_at = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            # 한국 날짜의 0시 — UTC 로 자르면 새벽(0~9시)에 낸 답이 하루 전 날짜로 보인다
+            r.submitted_at = now.astimezone(ZoneInfo("Asia/Seoul")).replace(hour=0, minute=0, second=0, microsecond=0)
             if not guest:
                 db.add(SurveyParticipation(survey_id=s.id, respondent_kind=ctx.kind,
                                            member_id=ctx.member_id, user_id=ctx.user_id))

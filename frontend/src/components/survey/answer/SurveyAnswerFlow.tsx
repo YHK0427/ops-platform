@@ -407,8 +407,9 @@ export function SurveyAnswerFlow({ survey, onSubmit, onReload, draftKey, nameFie
                 )}
                 {!onClose && <span className="w-11 shrink-0" aria-hidden />}
                 <h1 className="min-w-0 flex-1 truncate text-center text-[15px] font-bold">{survey.title || "설문"}</h1>
-                <span className="w-11 shrink-0 text-right text-[13px] tabular-nums text-gray-500">
-                    {editing && survey.show_progress && path.length > 1 ? `${step} / ${path.length}` : ""}
+                <span className="flex w-11 shrink-0 justify-end text-[13px] tabular-nums text-gray-500">
+                    {editing && survey.show_progress && path.length > 1 ? `${step} / ${path.length}`
+                        : survey.team ? <span className="truncate rounded-md bg-gray-100 px-1.5 py-0.5 text-xs font-bold text-gray-700">{survey.team}</span> : ""}
                 </span>
             </div>
             {editing && survey.show_progress && path.length > 1 && (

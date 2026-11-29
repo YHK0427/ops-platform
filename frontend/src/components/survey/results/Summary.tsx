@@ -56,7 +56,7 @@ export function StatsCard({ s, r }: { s: Survey; r: SurveyResults }) {
                 )}
                 <span className="hidden text-[13px] text-[var(--color-text-secondary)] md:block">
                     {r.status === "CLOSED" ? "마감됐어요" : remain === "마감 없음" ? "마감 시각을 정하지 않았어요" : `마감까지 ${remain.replace(" 남음", "")}`}
-                    {r.status === "OPEN" && s.remind_hours ? ` · 마감 ${s.remind_hours}시간 전 자동 알림 예정` : ""}
+                    {r.status === "OPEN" && r.closes_at && s.remind_hours ? ` · 마감 ${s.remind_hours}시간 전 자동 알림 예정` : ""}
                 </span>
             </div>
             {!!r.target_count && (
