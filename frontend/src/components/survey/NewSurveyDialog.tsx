@@ -117,10 +117,7 @@ export function NewSurveyDialog({ open, onOpenChange }: { open: boolean; onOpenC
                                 <span className="font-medium">복제할 설문 <span className="text-[var(--color-accent)]">필수</span></span>
                                 <select value={copyFrom ?? ""} className="h-11 w-full rounded-md border border-input bg-background px-2 text-base sm:text-sm"
                                     onChange={(e) => {
-                                        const id = Number(e.target.value) || null;
-                                        setCopyFrom(id);
-                                        const src = surveys.find((x) => x.id === id);
-                                        if (src && !title) setTitle(src.title);
+                                        setCopyFrom(Number(e.target.value) || null);
                                     }}>
                                     <option value="">설문을 고르세요</option>
                                     {surveys.map((x) => <option key={x.id} value={x.id}>{x.title || "제목 없는 설문"}</option>)}
@@ -129,7 +126,7 @@ export function NewSurveyDialog({ open, onOpenChange }: { open: boolean; onOpenC
                         )}
                         <label className="block space-y-1 text-sm">
                             <span className="font-medium">제목 <span className="text-[var(--color-accent)]">필수</span></span>
-                            <Input autoFocus className="h-11 bg-white text-base sm:text-sm" placeholder={preset.example || "제목"} maxLength={200}
+                            <Input autoFocus className="h-11 bg-white text-base sm:text-sm" placeholder={(key === "copy" && surveys.find((x) => x.id === copyFrom)?.title) || preset.example || "제목"} maxLength={200}
                                 value={title} onChange={(e) => setTitle(e.target.value)} />
                         </label>
                         {key === "best_cooperation" && (

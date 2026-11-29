@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { DndContext, DragOverlay, PointerSensor, TouchSensor, closestCenter, useSensor, useSensors, type DragEndEvent, type DragOverEvent } from "@dnd-kit/core";
@@ -8,6 +9,9 @@ import { AlertCircle, Check, ChevronDown, ChevronLeft, Loader2, Plus, RotateCw, 
 import api from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import {
+    AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { surveyKeys, useSaveSurvey, useSurvey } from "@/hooks/useSurveys";
 import { newId, type QuestionType, type Survey, type SurveyQuestion } from "@/types/survey";
 import { newQuestion, registry } from "@/components/survey/questions/registry";
@@ -62,20 +66,21 @@ export default function SurveyEditor() {
     if (isLoading) {
         return <div className="flex min-h-screen items-center justify-center bg-[var(--color-base)]"><Loader2 className="h-6 w-6 animate-spin text-[var(--color-text-muted)]" /></div>;
     }
-    if (isError || !data || data.deleted_at) {
+    // 뒤에서 다시 불러오다 실패해도(20초 하트비트·창 포커스) 편집기는 그대로 — 처음부터 못 불러왔을 때만 오류 화면
+    if (!data || data.deleted_at) {
         return (
             <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-[var(--color-base)] p-6 text-center">
-                <p className="font-bold">{data?.deleted_at ? "휴지통에 있는 설문이에요" : "설문을 불러오지 못했어요"}</p>
+                <p className="font-bold">{data?.deleted_at ? "휴지통에 있는 설문이에요" : isError ? "설문을 불러오지 못했어요" : "설문이 없어요"}</p>
                 <Button variant="outline" asChild><Link to="/announcements?tab=survey">설문 목록으로</Link></Button>
             </div>
         );
     }
-    return <EditorScreen key={`${sid}:${gen}`} survey={data} onReload={reload} />;
+    return <EditorScreen key={`${sid}:${gen}`} survey={data} offline={isError} onReload={reload} />;
 }
 
 type SaveState = "saved" | "saving" | "error" | "conflict";
 
-function EditorScreen({ survey, onReload }: { survey: Survey; onReload: () => Promise<void> }) {
+function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: boolean; onReload: () => Promise<void> }) {
     const sid = survey.id;
     const nav = useNavigate();
     const qc = useQueryClient();
@@ -86,55 +91,77 @@ function EditorScreen({ survey, onReload }: { survey: Survey; onReload: () => Pr
 
     // ── 자동 저장 (입력 멈추고 1초) ─────────────────────────────
     const version = useRef(survey.schema_version);
-    const inFlight = useRef(false);
+    const docRef = useRef(doc);
+    const savedRef = useRef(doc); // 마지막으로 서버에 저장된 문서
+    const inFlight = useRef<Promise<boolean> | null>(null);
     const failed = useRef<EditorDoc | null>(null);
+    const discard = useRef(false); // "내 수정 버림"을 고른 뒤에는 나갈 때 저장하지 않는다
+    const latestVer = useRef(0);
+    useEffect(() => { docRef.current = doc; });
     const [saveState, setSaveState] = useState<SaveState>("saved");
+    const [conflictOpen, setConflictOpen] = useState(false);
     const [tick, setTick] = useState(0);
-    const showConflict = useCallback(() => {
+    const { markSaved } = st;
+    const showConflict = useCallback((v?: number) => {
+        if (v) latestVer.current = Math.max(latestVer.current, v);
         setSaveState("conflict");
-        toast.error("다른 운영진이 먼저 저장했어요", {
-            id: `survey-conflict-${sid}`, duration: Infinity,
-            description: "다시 불러오면 내가 방금 고친 내용은 사라져요.",
-            action: { label: "다시 불러오기", onClick: () => { void onReload(); } },
-        });
-    }, [sid, onReload]);
+        setConflictOpen(true);
+    }, []);
     const save = useSaveSurvey(sid, {
         onConflict: showConflict,
         // 응답이 들어온 뒤 고친 것 — 확인 창은 다음 작업(EditWarnDialog)에서. 지금은 저장을 멈추고 알린다.
         onNeedsAck: (needs) => { setSaveState("error"); toast.error(`응답이 들어와 있어 확인이 필요한 변경이에요: ${needs.map((n) => n.detail).join(", ")}`); },
         onBlocked: (b) => { setSaveState("error"); toast.error(`응답이 들어와 있어 바꿀 수 없어요: ${b.map((x) => x.detail).join(", ")}`); },
     });
-    const doSave = useCallback(async (d: EditorDoc) => {
-        if (inFlight.current) return;
-        inFlight.current = true;
-        setSaveState("saving");
-        try {
-            const s = await save.mutateAsync({
-                base_version: version.current, title: d.title, description: d.description, schema: d.schema, settings: d.settings, acks: [],
-            });
-            version.current = s.schema_version;
-            failed.current = null;
-            st.markSaved(d);
-            setSaveState("saved");
-        } catch {
-            failed.current = d;
-            setSaveState((x) => (x === "conflict" ? x : "error"));
-        } finally {
-            inFlight.current = false;
-            setTick((t) => t + 1);
-        }
-    }, [save, st]);
+    /** d 를 저장 — 이미 저장 중이면 그게 끝나길 기다렸다가. 성공하면 true */
+    const doSave = useCallback(async (d: EditorDoc): Promise<boolean> => {
+        while (inFlight.current) await inFlight.current;
+        if (d === savedRef.current) return true;
+        const run = (async () => {
+            setSaveState("saving");
+            try {
+                const s = await save.mutateAsync({
+                    base_version: version.current, title: d.title, description: d.description, schema: d.schema, settings: d.settings, acks: [],
+                });
+                version.current = s.schema_version;
+                failed.current = null;
+                savedRef.current = d;
+                markSaved(d);
+                setSaveState("saved");
+                return true;
+            } catch {
+                failed.current = d;
+                setSaveState((x) => (x === "conflict" ? x : "error"));
+                return false;
+            }
+        })();
+        inFlight.current = run;
+        try { return await run; } finally { inFlight.current = null; setTick((t) => t + 1); }
+    }, [save, markSaved]);
+    /** 지금 문서까지 다 저장 (나가기·시작 전에) */
+    const flush = useCallback(() => doSave(docRef.current), [doSave]);
+    const flushRef = useRef(flush);
+    useEffect(() => { flushRef.current = flush; });
     useEffect(() => {
-        if (!st.dirty || saveState === "conflict" || inFlight.current || failed.current === doc) return;
+        if (!st.dirty || saveState === "conflict" || failed.current === doc) return;
         const t = setTimeout(() => void doSave(doc), 1000);
         return () => clearTimeout(t);
     }, [doc, st.dirty, saveState, tick, doSave]);
     useEffect(() => {
         if (!st.dirty && saveState !== "saving") return;
-        const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); };
+        const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
         window.addEventListener("beforeunload", warn);
         return () => window.removeEventListener("beforeunload", warn);
     }, [st.dirty, saveState]);
+    // 화면을 떠날 때(브라우저 뒤로·iOS 밀어서 뒤로·앱 전환) 기다리던 저장을 바로 보낸다
+    useEffect(() => {
+        const hide = () => { if (document.visibilityState === "hidden" && !discard.current) void flushRef.current(); };
+        document.addEventListener("visibilitychange", hide);
+        return () => {
+            document.removeEventListener("visibilitychange", hide);
+            if (!discard.current && docRef.current !== savedRef.current) void flushRef.current();
+        };
+    }, []);
 
     // ── 편집 중 표시 (20초마다) — 다른 운영진이 저장했는지도 같이 본다 ─────
     const latest = survey; // 부모가 같은 쿼리를 보고 있어 다시 불러오면 새 값으로 다시 그려진다
@@ -148,8 +175,25 @@ function EditorScreen({ survey, onReload }: { survey: Survey; onReload: () => Pr
         return () => clearInterval(t);
     }, [sid, qc]);
     useEffect(() => {
-        if (!inFlight.current && latest.schema_version > version.current && saveState !== "conflict") showConflict();
-    }, [latest.schema_version, saveState, showConflict]);
+        if (inFlight.current || latest.schema_version <= version.current || saveState === "conflict") return;
+        if (docRef.current === savedRef.current) {
+            // 안 고치고 보고만 있었으면 조용히 새 내용으로
+            const d = docOf(latest);
+            version.current = latest.schema_version;
+            savedRef.current = d;
+            docRef.current = d;
+            st.reset(d);
+        } else showConflict(latest.schema_version);
+    }, [latest, saveState, showConflict, st]);
+    const overwrite = () => {
+        // 나중 저장이 이긴다 — 최신 버전 위에 내 것을 저장
+        version.current = Math.max(latestVer.current, latest.schema_version, version.current);
+        failed.current = null;
+        setConflictOpen(false);
+        setSaveState("error");
+        void doSave(docRef.current);
+    };
+    const reloadDiscard = () => { discard.current = true; setConflictOpen(false); void onReload(); };
     const editors = latest.editors ?? [];
 
     // ── 편집 상태 ─────────────────────────────────────────────
@@ -186,14 +230,21 @@ function EditorScreen({ survey, onReload }: { survey: Survey; onReload: () => Pr
         else dispatch({ type: "paste", questions: [q], at: { pageId, index: 0 } });
         setActive(q.id);
         setFocusId(q.id);
+        return q.id;
     }, [schema, dispatch]);
 
     const addAtEnd = () => {
         const last = schema.pages[schema.pages.length - 1];
         const lastQ = last.questions.at(-1);
-        addQuestion(last.id, lastQ?.id ?? null);
+        return addQuestion(last.id, lastQ?.id ?? null);
     };
     const addAfterActive = () => (active ? addQuestion(active.pageId, active.q.id) : addAtEnd());
+    /** 휴대폰 "다음 질문" — iOS 는 탭 안에서 바로 포커스해야 키보드가 안 내려간다 */
+    const nextQuestionNow = () => {
+        let id = "";
+        flushSync(() => { id = addAfterActive(); });
+        document.getElementById(`q-${id}`)?.querySelector<HTMLInputElement>("input:not([type=file])")?.focus();
+    };
     const addPage = () => {
         const afterPageId = active?.pageId ?? schema.pages[schema.pages.length - 1].id;
         const page = { id: newId("p"), title: "", description: "", next: { type: "next" as const }, questions: [] };
@@ -203,14 +254,27 @@ function EditorScreen({ survey, onReload }: { survey: Survey; onReload: () => Pr
         scrollTo(`page-${page.id}`);
     };
 
-    const removeQuestion = useCallback((q: SurveyQuestion) => {
-        dispatch({ type: "remove", ids: [q.id] });
-        setActive((a) => (a === q.id ? null : a));
-        toast(`'${q.title || "제목 없는 질문"}' 질문을 지웠어요`, { action: { label: "되돌리기", onClick: () => st.undo() } });
-    }, [dispatch, st]);
+    /** 지운 질문을 원래 자리로 되살리는 토스트 — 그 사이 다른 걸 고쳐도 그 질문만 돌아온다 */
+    const removeQuestions = useCallback((ids: string[]) => {
+        const items = schema.pages.flatMap((p) => p.questions.map((q, index) => ({ q, pageId: p.id, index }))).filter((x) => ids.includes(x.q.id));
+        if (!items.length) return;
+        dispatch({ type: "remove", ids });
+        setActive((a) => (a && ids.includes(a) ? null : a));
+        const msg = items.length === 1 ? `'${items[0].q.title || "제목 없는 질문"}' 질문을 지웠어요` : `질문 ${items.length}개를 지웠어요`;
+        toast(msg, { action: { label: "되돌리기", onClick: () => dispatch({ type: "restore", items }) } });
+    }, [schema, dispatch]);
+    const removeQuestion = useCallback((q: SurveyQuestion) => removeQuestions([q.id]), [removeQuestions]);
+    const revRef = useRef(st.rev);
+    useEffect(() => { revRef.current = st.rev; });
     const removePage = useCallback((pageId: string, mode: "merge" | "delete") => {
+        const expect = revRef.current + 1;
         dispatch({ type: "removePage", pageId, mode });
-        toast(mode === "merge" ? "페이지를 지우고 질문은 옮겼어요" : "페이지를 지웠어요", { action: { label: "되돌리기", onClick: () => st.undo() } });
+        toast(mode === "merge" ? "페이지를 지우고 질문은 옮겼어요" : "페이지를 지웠어요", {
+            action: {
+                label: "되돌리기",
+                onClick: () => (revRef.current === expect ? st.undo() : toast("그 사이 다른 수정이 있어 되돌리지 못했어요")),
+            },
+        });
     }, [dispatch, st]);
     const setBranch = useCallback((q: SurveyQuestion, on: boolean) => {
         setBranchForced((s) => { const n = new Set(s); if (on) n.add(q.id); else n.delete(q.id); return n; });
@@ -251,22 +315,26 @@ function EditorScreen({ survey, onReload }: { survey: Survey; onReload: () => Pr
     const summary = [AUD[s.audience] ?? s.audience, ANON[s.anonymity] ?? s.anonymity,
         s.closes_at ? `${fmtClose(s.closes_at)} 마감` : "마감 없음"].join(" · ");
     const choiceWithOther = active && ["single", "multi", "dropdown"].includes(active.q.type);
+    /** 키보드 위 막대 버튼 — 눌러도 입력 칸 포커스를 뺏지 않게 (키보드·막대가 같이 내려가지 않게) */
+    const keepFocus = { onPointerDown: (e: React.PointerEvent) => e.preventDefault(), onMouseDown: (e: React.MouseEvent) => e.preventDefault() };
 
     const saveBadge = saveState === "saving" || (st.dirty && saveState === "saved")
         ? <span className="flex items-center gap-1 text-xs text-[var(--color-text-secondary)]"><Loader2 className="h-3 w-3 animate-spin" />저장 중…</span>
         : saveState === "saved"
             ? <span className="flex items-center gap-1 text-xs text-emerald-700"><Check className="h-3 w-3" />자동 저장됨</span>
             : saveState === "conflict"
-                ? <button type="button" onClick={() => void onReload()} className="flex items-center gap-1 rounded-md bg-red-50 px-2 py-1 text-xs font-semibold text-red-700">
-                    <AlertCircle className="h-3.5 w-3.5" />다른 운영진이 먼저 저장 · 다시 불러오기
+                ? <button type="button" onClick={() => setConflictOpen(true)} className="flex items-center gap-1 rounded-md bg-red-50 px-2 py-1 text-xs font-semibold text-red-700">
+                    <AlertCircle className="h-3.5 w-3.5" />다른 운영진이 먼저 저장 · 고르기
                 </button>
                 : <button type="button" onClick={() => { failed.current = null; void doSave(doc); }} className="flex items-center gap-1 rounded-md bg-red-50 px-2 py-1 text-xs font-semibold text-red-700">
                     <RotateCw className="h-3.5 w-3.5" />저장 안 됨 · 다시 시도
                 </button>;
 
+    const [leaveAsk, setLeaveAsk] = useState(false);
+    const leave = () => { discard.current = true; nav("/announcements?tab=survey"); };
     const back = async () => {
-        if (st.dirty && saveState !== "conflict") await doSave(doc);
-        nav("/announcements?tab=survey");
+        if (await flush()) nav("/announcements?tab=survey");
+        else setLeaveAsk(true);
     };
 
     const preview = (frameless: boolean) => (
@@ -295,6 +363,7 @@ function EditorScreen({ survey, onReload }: { survey: Survey; onReload: () => Pr
                         <span className="rounded-md bg-[var(--color-muted)] px-2 py-1 text-xs font-semibold text-[var(--color-text-secondary)]">{STATUS[latest.status] ?? latest.status}</span>
                     )}
                     {saveBadge}
+                    {offline && <span className="text-xs text-amber-700" role="status">연결이 불안정해요</span>}
                     {!!editors.length && (
                         <span className="flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800" role="status">
                             <Users className="h-3.5 w-3.5" aria-hidden />{editors.join(", ")}님도 편집 중
@@ -383,7 +452,7 @@ function EditorScreen({ survey, onReload }: { survey: Survey; onReload: () => Pr
                                 <span className="truncate">{registry[active.q.type].label}</span><ChevronDown className="h-4 w-4 shrink-0" aria-hidden />
                             </button>
                             {active.q.type !== "info" && (
-                                <button type="button" aria-pressed={!!active.q.required}
+                                <button type="button" aria-pressed={!!active.q.required} {...keepFocus}
                                     onClick={() => dispatch({ type: "updateQuestion", q: { ...active.q, required: !active.q.required } })}
                                     className={cn("h-11 shrink-0 rounded-lg border px-2.5 text-sm font-semibold",
                                         active.q.required ? "border-[var(--color-accent)] bg-[var(--color-accent-dim)] text-[var(--color-accent-hover)]" : "border-[var(--color-border)]")}>
@@ -391,7 +460,7 @@ function EditorScreen({ survey, onReload }: { survey: Survey; onReload: () => Pr
                                 </button>
                             )}
                             {choiceWithOther && (
-                                <button type="button" aria-pressed={!!active.q.config.allow_other}
+                                <button type="button" aria-pressed={!!active.q.config.allow_other} {...keepFocus}
                                     onClick={() => dispatch({ type: "updateQuestion", q: { ...active.q, config: { ...active.q.config, allow_other: !active.q.config.allow_other } } })}
                                     className={cn("h-11 shrink-0 rounded-lg border px-2.5 text-sm",
                                         active.q.config.allow_other ? "border-[var(--color-accent)] text-[var(--color-accent-hover)]" : "border-[var(--color-border)]")}>
@@ -402,7 +471,11 @@ function EditorScreen({ survey, onReload }: { survey: Survey; onReload: () => Pr
                                 className="flex h-11 w-10 shrink-0 items-center justify-center rounded-lg border border-[var(--color-border)]">
                                 <Check className="h-5 w-5" />
                             </button>
-                            <button type="button" onClick={addAfterActive}
+                            <button type="button" onClick={addPage} aria-label="페이지 추가"
+                                className="h-11 shrink-0 rounded-lg border border-violet-300 bg-violet-50 px-2 text-xs font-bold text-violet-700">
+                                +페이지
+                            </button>
+                            <button type="button" onClick={nextQuestionNow} {...keepFocus}
                                 className="h-11 shrink-0 rounded-lg bg-[var(--color-text-primary)] px-3 text-sm font-bold text-white">
                                 다음 질문
                             </button>
@@ -423,6 +496,35 @@ function EditorScreen({ survey, onReload }: { survey: Survey; onReload: () => Pr
                     )}
                 </div>
             )}
+
+            <AlertDialog open={conflictOpen} onOpenChange={setConflictOpen}>
+                <AlertDialogContent className="max-w-md">
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>다른 운영진이 먼저 저장했어요</AlertDialogTitle>
+                        <AlertDialogDescription>
+                            {editors.length ? `${editors.join(", ")}님이 ` : ""}이 설문을 고쳐 저장했어요. 어느 쪽으로 할까요?
+                        </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter className="flex-col gap-2 sm:flex-col sm:space-x-0">
+                        <AlertDialogAction className="h-11" onClick={overwrite}>내 것으로 덮어쓰기</AlertDialogAction>
+                        <AlertDialogAction className="h-11 border border-[var(--color-border)] bg-white text-[var(--color-text-primary)] hover:bg-[var(--color-hover)]" onClick={reloadDiscard}>
+                            다시 불러오기 (내 수정 버림)
+                        </AlertDialogAction>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
+            <AlertDialog open={leaveAsk} onOpenChange={setLeaveAsk}>
+                <AlertDialogContent className="max-w-sm">
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>저장 안 됐어요 — 그래도 나갈까요?</AlertDialogTitle>
+                        <AlertDialogDescription>나가면 방금 고친 내용이 사라질 수 있어요.</AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                        <AlertDialogCancel className="h-11">계속 고치기</AlertDialogCancel>
+                        <AlertDialogAction className="h-11 bg-red-600 hover:bg-red-700" onClick={leave}>그래도 나가기</AlertDialogAction>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
         </div>
     );
 }

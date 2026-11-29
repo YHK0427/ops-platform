@@ -31,6 +31,10 @@ const filled = (q: SurveyQuestion): SurveyQuestion => (q.config.options?.some((o
     ? { ...q, config: { ...q.config, options: q.config.options.map((o, i) => (o.label ? o : { ...o, label: `선택지 ${i + 1}` })) } }
     : q);
 
+/** 답이 비었나 — {text:""}, {options:[]} 같은 빈 값도 안 쓴 것으로 */
+const isEmpty = (v: unknown) => !v || Object.values(v).every((x) =>
+    x == null || x === "" || (Array.isArray(x) ? !x.length : typeof x === "object" && !Object.keys(x).length));
+
 /**
  * 기수원에게 보이는 모습 — 실제 응답 화면과 같은 Answer 컴포넌트로 그린다. 낸 답은 저장하지 않는다.
  * pageIndex 는 편집 중인 질문의 페이지 (바뀌면 따라간다). 사람 후보는 기수원 명단으로 흉내 낸다.
@@ -49,7 +53,14 @@ export function PreviewPhone({ schema, title, description, pageIndex, showProgre
     const at = Math.min(view.at, n - 1);
     const page = schema.pages[at];
     const next = page ? nextPageIndex(schema, answers, at) : null;
-    const go = (i: number) => { setView((v) => ({ ...v, at: i })); setDone(false); };
+    const [errs, setErrs] = useState<Set<string>>(new Set());
+    const go = (i: number) => { setView((v) => ({ ...v, at: i })); setDone(false); setErrs(new Set()); };
+    /** 실제 응답 화면처럼 필수 질문을 비우면 못 넘어간다 */
+    const advance = () => {
+        const miss = page.questions.filter((q) => !q.hidden && q.required && q.type !== "info" && isEmpty(answers[q.id])).map((q) => q.id);
+        if (miss.length) return setErrs(new Set(miss));
+        if (next === null) setDone(true); else go(next);
+    };
 
     const body = !page ? null : done ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
@@ -72,7 +83,7 @@ export function PreviewPhone({ schema, title, description, pageIndex, showProgre
                 const A = registry[q.type].Answer;
                 const people = q.type === "people" || (q.type === "rank" && !!q.config.people_source);
                 return (
-                    <div key={q.id} className="rounded-xl border border-[var(--color-border-subtle)] bg-white p-3">
+                    <div key={q.id} className={cn("rounded-xl border bg-white p-3", errs.has(q.id) ? "border-red-400" : "border-[var(--color-border-subtle)]")}>
                         <p className="mb-2 break-words text-sm font-bold">
                             {q.title || <span className="font-normal text-[var(--color-text-muted)]">{q.type === "info" ? "안내 글" : "제목 없는 질문"}</span>}
                             {q.required && <span className="ml-0.5 text-[var(--color-accent)]">*</span>}
@@ -81,7 +92,11 @@ export function PreviewPhone({ schema, title, description, pageIndex, showProgre
                         {q.type === "info" && q.description && <p className="mb-2 whitespace-pre-wrap text-sm">{q.description}</p>}
                         {q.image && q.type !== "info" && <img src={q.image} alt="" className="mb-2 max-h-40 w-full rounded-md object-contain" />}
                         <A q={filled(q)} value={answers[q.id]} candidates={people ? sample : undefined}
-                            onChange={(v) => setAnswers((a) => { const c = { ...a }; if (v === undefined) delete c[q.id]; else c[q.id] = v; return c; })} />
+                            onChange={(v) => {
+                                setAnswers((a) => { const c = { ...a }; if (v === undefined) delete c[q.id]; else c[q.id] = v; return c; });
+                                if (errs.has(q.id)) setErrs((e) => { const n = new Set(e); n.delete(q.id); return n; });
+                            }} />
+                        {errs.has(q.id) && <p role="alert" className="mt-1.5 text-xs font-medium text-red-600">필수 질문이에요</p>}
                     </div>
                 );
             })}
@@ -92,7 +107,7 @@ export function PreviewPhone({ schema, title, description, pageIndex, showProgre
                         <ChevronLeft className="h-4 w-4" />이전
                     </button>
                 )}
-                <button type="button" onClick={() => (next === null ? setDone(true) : go(next))}
+                <button type="button" onClick={advance}
                     className="flex h-11 flex-1 items-center justify-center gap-1 rounded-lg bg-[var(--color-accent)] text-sm font-bold text-white">
                     {next === null ? "제출" : <>다음<ChevronRight className="h-4 w-4" /></>}
                 </button>

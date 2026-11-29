@@ -93,7 +93,9 @@ export function QuestionCard(p: QuestionCardProps) {
         if (!f) return;
         setUploading(true);
         try {
-            update({ image: await uploadImage(f) });
+            const image = await uploadImage(f);
+            // 올리는 동안 고친 글이 덮이지 않게 이미지 칸만
+            dispatch({ type: "patchQuestion", qid: q.id, patch: { image } });
         } catch {
             toast.error("이미지를 올리지 못했어요");
         } finally {

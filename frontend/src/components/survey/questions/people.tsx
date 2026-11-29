@@ -157,6 +157,7 @@ export function PeopleConfigEditor({ cfg, onChange, withCount = true }: {
 /** 상점 기본값 — 결과 화면 "상점 주기"가 미리 채운다. 사유를 비우면 질문 문구. */
 export function RewardEditor({ q, onChange, withCount = false }: EditorProps & { withCount?: boolean }) {
     const rw = q.config.reward ?? {};
+    const [scoreTxt, setScoreTxt] = useState<string | null>(null); // 지우고 새로 칠 때 1로 튀지 않게
     const set = (p: Partial<NonNullable<typeof q.config.reward>>) =>
         onChange({ ...q, config: { ...q.config, reward: { score: rw.score ?? 1, reason: rw.reason ?? "", ...rw, ...p } } });
     return (
@@ -172,7 +173,8 @@ export function RewardEditor({ q, onChange, withCount = false }: EditorProps & {
                 )}
                 <span>+</span>
                 <Input type="number" inputMode="numeric" min={1} aria-label="상점 점수" className="h-10 w-16 text-right"
-                    value={rw.score ?? 1} onChange={(e) => set({ score: Math.max(1, Number(e.target.value) || 1) })} />
+                    value={scoreTxt ?? rw.score ?? 1} onBlur={() => setScoreTxt(null)}
+                    onChange={(e) => { setScoreTxt(e.target.value); const n = Math.floor(Number(e.target.value)); if (n >= 1) set({ score: n }); }} />
                 <span>점 · 사유</span>
                 <Input aria-label="상점 사유" className="h-10 min-w-0 flex-1 basis-40" placeholder={q.title || "질문 문구"}
                     value={rw.reason ?? ""} onChange={(e) => set({ reason: e.target.value })} />

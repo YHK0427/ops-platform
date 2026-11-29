@@ -28,12 +28,16 @@ export type EditorAction =
     | { type: "updatePage"; pageId: string; patch: Partial<Omit<SurveyPage, "id" | "questions">> }
     | { type: "movePage"; pageId: string; dir: -1 | 1 }
     | { type: "updateQuestion"; q: SurveyQuestion }
+    /** 일부 칸만 — 이미지 올리기처럼 기다리는 사이 다른 칸이 바뀔 수 있을 때 */
+    | { type: "patchQuestion"; qid: string; patch: Partial<SurveyQuestion> }
     | { type: "changeType"; qid: string; qtype: QuestionType }
     /** ids 를 toPageId 의 index 자리로 (index 는 ids 를 뺀 뒤 기준) */
     | { type: "move"; ids: string[]; toPageId: string; index: number }
     | { type: "remove"; ids: string[] }
     | { type: "duplicate"; ids: string[] }
     | { type: "paste"; questions: SurveyQuestion[]; at: { pageId: string; index: number } }
+    /** 지운 질문을 원래 자리로 (삭제 토스트 "되돌리기") — 이미 있으면 건너뜀 */
+    | { type: "restore"; items: { q: SurveyQuestion; pageId: string; index: number }[] }
     | { type: "duplicatePage"; pageId: string }
     /** merge = 안의 질문을 앞 페이지로(첫 페이지면 다음 페이지로), delete = 같이 지움 */
     | { type: "removePage"; pageId: string; mode: "merge" | "delete" };
@@ -57,8 +61,10 @@ export function retype(q: SurveyQuestion, type: QuestionType): SurveyQuestion {
     if (q.type === type) return q;
     const config = registry[type].defaultConfig();
     const opts = q.config.options?.filter((o) => !o.deleted);
-    if (CHOICE.includes(type) && CHOICE.includes(q.type) && opts?.length) {
-        config.options = opts.map((o) => ({ ...o, goto: BRANCH.includes(type) ? o.goto ?? null : null }));
+    if (CHOICE.includes(type) && CHOICE.includes(q.type)) {
+        if (opts?.length) config.options = opts.map((o) => ({ ...o, goto: BRANCH.includes(type) ? o.goto ?? null : null }));
+        // "기타"·"선택지 섞기"도 이어 준다 (바꿀 종류에 그 칸이 있을 때만)
+        for (const k of ["allow_other", "shuffle"] as const) if (k in config && q.config[k] !== undefined) config[k] = q.config[k];
     }
     // 사람 명단 설정은 사람 고르기 ↔ 순위(사람) 사이에서 이어 준다
     if (type === "rank" && q.type === "people") {
@@ -121,6 +127,8 @@ export function reduce(doc: EditorDoc, a: EditorAction): EditorDoc {
         }
         case "updateQuestion":
             return withSchema(mapPages(s, (p) => ({ ...p, questions: p.questions.map((q) => (q.id === a.q.id ? a.q : q)) })));
+        case "patchQuestion":
+            return withSchema(mapPages(s, (p) => ({ ...p, questions: p.questions.map((q) => (q.id === a.qid ? { ...q, ...a.patch } : q)) })));
         case "changeType":
             return withSchema(mapPages(s, (p) => ({ ...p, questions: p.questions.map((q) => (q.id === a.qid ? retype(q, a.qtype) : q)) })));
         case "move": {
@@ -150,6 +158,17 @@ export function reduce(doc: EditorDoc, a: EditorAction): EditorDoc {
                 const i = Math.max(0, Math.min(a.at.index, p.questions.length));
                 return { ...p, questions: [...p.questions.slice(0, i), ...a.questions, ...p.questions.slice(i)] };
             }));
+        case "restore": {
+            const have = new Set(s.pages.flatMap((p) => p.questions.map((q) => q.id)));
+            let pages = s.pages;
+            for (const it of [...a.items].sort((x, y) => x.index - y.index)) {
+                if (have.has(it.q.id)) continue;
+                const pid = pages.some((p) => p.id === it.pageId) ? it.pageId : pages[pages.length - 1].id;
+                pages = pages.map((p) => (p.id !== pid ? p
+                    : { ...p, questions: [...p.questions.slice(0, it.index), it.q, ...p.questions.slice(it.index)] }));
+            }
+            return pages === s.pages ? doc : withSchema({ pages });
+        }
         case "duplicatePage": {
             const i = s.pages.findIndex((p) => p.id === a.pageId);
             if (i < 0) return doc;
@@ -174,7 +193,8 @@ export function reduce(doc: EditorDoc, a: EditorAction): EditorDoc {
 
 // ── 되돌리기 기록 ─────────────────────────────────────────────────────────
 
-interface History { past: EditorDoc[]; present: EditorDoc; future: EditorDoc[]; lastKey: string | null; lastAt: number }
+/** rev = 바뀔 때마다 1씩 (토스트 "되돌리기"가 그 사이 다른 수정이 없었는지 본다) */
+interface History { past: EditorDoc[]; present: EditorDoc; future: EditorDoc[]; lastKey: string | null; lastAt: number; rev: number }
 
 type HistoryAction =
     | { kind: "do"; a: EditorAction; at: number }
@@ -196,18 +216,18 @@ function historyReducer(h: History, x: HistoryAction): History {
             if (next === h.present) return h;
             const key = coalesceKey(x.a);
             if (key && key === h.lastKey && x.at - h.lastAt < 1500) {
-                return { ...h, present: next, future: [], lastAt: x.at };
+                return { ...h, present: next, future: [], lastAt: x.at, rev: h.rev + 1 };
             }
-            return { past: [...h.past, h.present].slice(-LIMIT), present: next, future: [], lastKey: key, lastAt: x.at };
+            return { past: [...h.past, h.present].slice(-LIMIT), present: next, future: [], lastKey: key, lastAt: x.at, rev: h.rev + 1 };
         }
         case "undo":
             if (!h.past.length) return h;
-            return { past: h.past.slice(0, -1), present: h.past[h.past.length - 1], future: [h.present, ...h.future], lastKey: null, lastAt: 0 };
+            return { past: h.past.slice(0, -1), present: h.past[h.past.length - 1], future: [h.present, ...h.future], lastKey: null, lastAt: 0, rev: h.rev + 1 };
         case "redo":
             if (!h.future.length) return h;
-            return { past: [...h.past, h.present], present: h.future[0], future: h.future.slice(1), lastKey: null, lastAt: 0 };
+            return { past: [...h.past, h.present], present: h.future[0], future: h.future.slice(1), lastKey: null, lastAt: 0, rev: h.rev + 1 };
         case "reset":
-            return { past: [], present: x.doc, future: [], lastKey: null, lastAt: 0 };
+            return { past: [], present: x.doc, future: [], lastKey: null, lastAt: 0, rev: h.rev + 1 };
     }
 }
 
@@ -216,7 +236,7 @@ function historyReducer(h: History, x: HistoryAction): History {
  * 저장은 화면(SurveyEditor)이 1초 디바운스로 한다.
  */
 export function useEditorState(initial: EditorDoc) {
-    const [h, send] = useReducer(historyReducer, { past: [], present: initial, future: [], lastKey: null, lastAt: 0 });
+    const [h, send] = useReducer(historyReducer, { past: [], present: initial, future: [], lastKey: null, lastAt: 0, rev: 0 });
     const dispatch = useCallback((a: EditorAction) => send({ kind: "do", a, at: Date.now() }), []);
     const undo = useCallback(() => send({ kind: "undo" }), []);
     const redo = useCallback(() => send({ kind: "redo" }), []);
@@ -227,6 +247,7 @@ export function useEditorState(initial: EditorDoc) {
         schema: h.present.schema,
         settings: h.present.settings,
         dispatch, undo, redo, reset,
+        rev: h.rev,
         canUndo: h.past.length > 0,
         canRedo: h.future.length > 0,
         dirty: h.present !== saved,
