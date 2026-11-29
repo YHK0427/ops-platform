@@ -124,7 +124,7 @@
 | POST | `/{id}/heartbeat` | 편집 중 표시(Redis 30초) |
 | POST | `/{id}/open` · `/schedule` · `/unschedule` · `/pause` · `/close` · `/reopen` | 상태 전환. open 시 snapshot 고정 + 푸시(선택). schedule = opens_at 지정 |
 | POST | `/{id}/guest-uploads` | 자동 중지된 계정 없는 업로드 다시 켜기 |
-| POST | `/{id}/refresh-snapshot` | 팀·명단 다시 불러오기(응답 0개일 때만) |
+| POST | `/{id}/refresh-snapshot` | 명단 다시 불러오기. 응답 0개면 통째로 새로, 있으면 대상 명단만 새로 + 새 질문 후보 추가(기존 팀·후보는 그대로) — 저장(PUT)도 시작된 설문이면 같은 일을 한다 |
 | DELETE | `/{id}` | 응답 없으면 삭제, 있으면 휴지통 |
 | POST | `/{id}/restore` | 휴지통에서 되살리기 |
 | GET | `/{id}/results` | 요약 집계 |
@@ -135,7 +135,7 @@
 | GET | `/{id}/rewards/preview` | 질문별 미리 체크 명단(동점 표시) |
 | POST | `/{id}/rewards` | 질문별 지급(한 트랜잭션) |
 | DELETE | `/{id}/rewards/{reward_id}` | 지급 취소(장부 행 되돌림) |
-| GET | `/{id}/files/{file_id}` | 파일 내려받기 |
+| GET | `/{id}/files/{file_id}` | 파일 내려받기(제출된 응답에 붙은 것만, attachment·nosniff·CSP sandbox). 익명·완전 익명은 원래 이름 대신 "파일-N.확장자" |
 
 ### 3.2 응답자 (기수원 `get_current_member` / 운영진 `get_current_user`) — `/api/v1/surveys/me`
 | 메서드 | 경로 | 하는 일 |
@@ -168,15 +168,17 @@
 ## 5. 응답이 있을 때 저장 규칙 (명세 12장 구현)
 서버가 이전 schema와 새 schema를 비교해 분류:
 - **자유:** 문구, 설명, 이미지, 같은 ID 선택지의 label 변경, 선택지/질문/페이지 추가, 순서, closes_at 늘리기, 알림 설정.
-- **확인 필요(`acks`):** 선택지 삭제(답 남김), 질문 삭제(→ hidden), required false→true, 고르는 수 줄이기, closes_at 앞당기기, 대상 줄이기.
+- **확인 필요(`acks`):** 선택지 삭제(답 남김), 질문 삭제(→ hidden), required false→true, 고르는 수 줄이기, closes_at 앞당기기, 대상 줄이기, **익명 강화**(`anonymity_strengthened` — 받은 응답도 같은 트랜잭션에서 새 익명 규칙대로 바꾼다: →익명 = anon_key 계산 후 사람 ID·이름·IP 삭제 / →완전 익명 = participations 만들고 식별값·수정 기록 삭제, 제출 시각·파일 시각을 한국 날짜 0시로. 되돌릴 수 없다).
 - **막음:** type 변경, 익명 약화(완전 익명 → 익명 → 실명 방향), people/rank 명단 출처·세션 변경, team_session_id 변경.
 - 응답이 0개면 분류 없이 전부 자유.
+- 작성 중(DRAFT)이 아니면 저장 때도 시작 검사(`_validate_open` — 구조·사람 출처·후보 수)를 돌려 422 `{errors}`. 시작된 설문이면 snapshot 도 갱신(위 refresh-snapshot 과 같은 규칙). 마감 시각이 바뀌면 `reminded_at` 초기화.
 
 ## 6. 익명 구현 세부
 - ANON: 응답 행에 사람 ID 없음. 본인 응답 찾기·수정·중복 방지는 `anon_key`. 미응답자는 서버가 대상 각각의 anon_key를 계산해 비교 — 운영진 API는 "안 낸 사람"만 내보내고 "낸 사람" 목록은 없다.
 - ANON_STRICT: 응답 행에 사람 연결 값 자체가 없음. participations로 "냈다"만. 수정 불가.
 - 두 익명 모두 운영진 화면·엑셀에 시각을 보여주지 않는다(날짜만). 한 명씩 보기 순서는 id(uuid) 순.
 - **결과는 운영진만 본다** — 응답자용 결과 API 없음.
+- **알려진 한계 (DB 수준 연결):** 완전 익명도 DB 를 직접 보는 사람(개발자·DB 접근자)은 행의 물리 순서(`ctid`)·트랜잭션 번호(`xmin`)를 participations 와 맞춰 제출 순서를 추정할 수 있다. 앱·API·엑셀로는 불가능. 행 재작성·VACUUM 으로 지우는 건 과해서 하지 않는다. 파일은 DB `created_at` 과 디스크 파일 시각(mtime)을 한국 날짜 0시로 맞춘다.
 
 ## 7. 상점
 - `services/merit.py`(새): `apply_merit(db, member, delta, reason, username, session_id)` / `revert_ledger(db, ledger)` — 기존 `give_merit`(routers/ledger.py), `delete_ledger_entry` 안 로직을 옮겨 기존 엔드포인트와 같이 쓴다(동작 그대로).
