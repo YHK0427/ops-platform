@@ -8,6 +8,7 @@
 3) 상점 서비스 리팩터: 실 HTTP 로 지급·삭제 (commit 되므로 끝에 원복)
 4) 운영진 API: 만들기·저장(409)·open·휴지통 (실 HTTP, 끝에 삭제)
 5) 응답자 API 익명 저장: test_anon_responses_hide_identity (실 HTTP)
+6) 공개 링크: 게스트 조회·제출·수정·업로드 방어·login_required (실 HTTP, Redis 키 정리)
 """
 import asyncio
 import copy
@@ -530,6 +531,132 @@ async def block_anon_http(db):
         await db.commit()
 
 
+async def block_public_http(db):
+    """공개 링크(계정 없음): 조회·제출·수정·다른 토큰·51MB·login_required·people+ANYONE 400."""
+    import os
+    import redis.asyncio as aioredis
+    from app.schemas.survey import SurveySettings
+
+    cohort_id = (await db.execute(select(Cohort.id).order_by(Cohort.id.desc()))).scalars().first()
+    user = (await db.execute(select(User).where(User.is_active == True, User.cohort_id == cohort_id,
+                                                User.role.in_(("admin", "manager"))).order_by(User.id))).scalars().first()
+    hs = {"Authorization": "Bearer " + jwt.encode(
+        {"sub": user.username, "uid": user.id, "role": "manager", "cohort_id": cohort_id,
+         "exp": int(time.time()) + 600}, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)}
+    mg = "http://localhost:8000/api/v1/surveys/manage"
+    pub = "http://localhost:8000/api/v1/public/surveys"
+    ip = "203.0.113.77"
+    ph = {"cf-connecting-ip": ip}
+    ids, stored = [], []
+
+    def q(qid, typ, title, req, cfg=None):
+        return {"id": qid, "type": typ, "title": title, "description": "", "image": None, "required": req,
+                "hidden": False, "config": cfg or {}}
+
+    async def make(preset, mutate, **over):
+        r = httpx.post(mg, headers=hs, json={"preset_key": preset})
+        assert r.status_code == 201, r.text
+        d = r.json()
+        ids.append(d["id"])
+        schema = mutate(d["schema"])
+        sett = {k: d[k] for k in SurveySettings.model_fields} | over
+        r = httpx.put(f"{mg}/{d['id']}", headers=hs, json={
+            "base_version": d["schema_version"], "title": "__check_survey__", "description": "",
+            "schema": schema, "settings": sett, "acks": []})
+        return d, r
+
+    def form_schema(schema):
+        schema["pages"][0]["questions"] = [q("q_text01", "short", "한마디", True),
+                                           q("q_file01", "file", "첨부", False, {"max_mb": 50, "accept": "ANY"})]
+        return schema
+
+    rd = aioredis.from_url(settings.REDIS_URL)
+    try:
+        d, r = await make("blank", form_schema, audience="ANYONE", anonymity="NAMED")
+        assert r.status_code == 200, r.text
+        sid, tok = d["id"], d["public_token"]
+        r = httpx.post(f"{mg}/{sid}/open", headers=hs, json={})
+        assert r.status_code == 200, r.text
+        g = httpx.get(f"{pub}/{tok}", headers=ph)
+        assert g.status_code == 200 and g.json()["schema"]["pages"][0]["questions"] and g.json()["name_required"], g.text
+        print("  OK  게스트 GET: schema")
+        ta, tb = "guest-token-aaaaaaaaaaaaaaaa", "guest-token-bbbbbbbbbbbbbbbb"
+        body = lambda t, txt, name="홍길동": {"guest_token": t, "guest_name": name, "answers": {"q_text01": {"text": txt}}}
+        assert httpx.put(f"{pub}/{tok}/response", headers=ph, json={"answers": {}}).status_code == 422
+        r = httpx.put(f"{pub}/{tok}/response", headers=ph, json=body(ta, "x", ""))
+        assert r.status_code == 422 and "guest_name" in r.json()["invalid"], r.text
+        r = httpx.put(f"{pub}/{tok}/response", headers=ph, json=body(ta, "첫째"))
+        assert r.status_code == 200, r.text
+        r = httpx.put(f"{pub}/{tok}/response", headers=ph, json=body(ta, "수정"))
+        assert r.status_code == 200, r.text
+        db.expire_all()
+        rows = (await db.execute(select(SurveyResponse).where(SurveyResponse.survey_id == sid))).scalars().all()
+        assert len(rows) == 1 and rows[0].edit_count == 1 and rows[0].respondent_kind == "GUEST"
+        assert rows[0].guest_name == "홍길동" and rows[0].answers["q_text01"] == {"text": "수정"} and rows[0].ip == ip
+        mine = httpx.get(f"{pub}/{tok}", headers={**ph, "x-guest-token": ta}).json()
+        assert mine["submitted"] and mine["my_response"]["answers"]["q_text01"] == {"text": "수정"}
+        print("  OK  같은 guest_token 재제출 = 수정 (1행, edit_count 1)")
+        r = httpx.put(f"{pub}/{tok}/response", headers=ph, json=body(tb, "둘째", "김철수"))
+        assert r.status_code == 200
+        db.expire_all()
+        assert len((await db.execute(select(SurveyResponse).where(SurveyResponse.survey_id == sid))).scalars().all()) == 2
+        print("  OK  다른 토큰 = 새 응답 (2행)")
+
+        r = httpx.post(f"{pub}/{tok}/files", headers=ph, data={"question_id": "q_file01", "guest_token": tb},
+                       files={"file": ("a.txt", b"hello")})
+        assert r.status_code == 201, r.text
+        fid = r.json()["id"]
+        r = httpx.post(f"{pub}/{tok}/files", headers=ph, data={"question_id": "q_file01", "guest_token": tb},
+                       files={"file": ("a.exe", b"MZ")})
+        assert r.status_code == 400, r.text
+        r = httpx.post(f"{pub}/{tok}/files", headers=ph, data={"question_id": "q_file01", "guest_token": tb},
+                       files={"file": ("big.bin", b"\0" * (51 * 1024 * 1024))}, timeout=120)
+        assert r.status_code == 413, r.status_code
+        print("  OK  게스트 업로드 201, .exe 400, 51MB 413")
+        sf = (await db.execute(select(SurveyFile).where(SurveyFile.survey_id == sid))).scalars().all()
+        stored += [f.stored_name for f in sf]
+        assert len(sf) == 1 and sf[0].guest_token_hash and sf[0].uploaded_by_kind == "GUEST"
+        r = httpx.put(f"{pub}/{tok}/response", headers=ph, json={
+            "guest_token": ta, "guest_name": "홍길동", "answers": {"q_text01": {"text": "x"},
+                                                                    "q_file01": {"file_ids": [fid]}}})
+        assert r.status_code == 422, r.text  # 남의 파일(tb)은 못 붙인다
+        r = httpx.put(f"{pub}/{tok}/response", headers=ph, json={
+            "guest_token": tb, "guest_name": "김철수", "answers": {"q_text01": {"text": "x"},
+                                                                    "q_file01": {"file_ids": [fid]}}})
+        assert r.status_code == 200, r.text
+        print("  OK  파일 소유 확인 (남의 토큰 422, 내 토큰 200)")
+
+        # MEMBERS 설문: 게스트는 제목만
+        d2, r = await make("blank", form_schema, audience="MEMBERS")
+        assert r.status_code == 200, r.text
+        assert httpx.post(f"{mg}/{d2['id']}/open", headers=hs, json={}).status_code == 200
+        g = httpx.get(f"{pub}/{d2['public_token']}", headers=ph)
+        assert g.json() == {"login_required": True, "title": "__check_survey__"}, g.text
+        r = httpx.put(f"{pub}/{d2['public_token']}/response", headers=ph, json=body(ta, "x"))
+        assert r.status_code == 403
+        print("  OK  MEMBERS 설문: login_required, 제출 403")
+
+        # 사람 고르기 + ANYONE 저장 400, 초안은 404
+        d3, r = await make("people_pick", lambda s: s, audience="ANYONE")
+        assert r.status_code == 400 and "기수원 이름이 밖에 보여서" in r.text, r.text
+        assert httpx.get(f"{pub}/{d3['public_token']}", headers=ph).status_code == 404
+        print("  OK  people + ANYONE 저장 400, 초안 공개 조회 404")
+    finally:
+        for i in ids:
+            await db.execute(Survey.__table__.delete().where(Survey.id.in_([i])))
+        await db.commit()
+        for n in stored:
+            try:
+                os.remove(os.path.join("/app/files/uploads/survey", n))
+            except FileNotFoundError:
+                pass
+        keys = [f"survey_rate:{ip}", f"survey_up_n:{ip}", f"survey_up_b:{ip}", f"survey_ban:{ip}"]
+        for i in ids:
+            keys += [f"survey_up_sn:{i}", f"survey_up_sb:{i}"]
+        await rd.delete(*keys)
+        await rd.aclose()
+
+
 async def main():
     async with AsyncSessionLocal() as db:
         cohort_id = (await db.execute(select(Cohort.id).order_by(Cohort.id.desc()))).scalars().first()
@@ -548,6 +675,9 @@ async def main():
             print("[5] 응답자 API 익명 (HTTP)")
             await db.rollback()
             await block_anon_http(db)
+            print("[6] 공개 링크 (HTTP)")
+            await db.rollback()
+            await block_public_http(db)
         finally:
             await db.rollback()  # 위 블록이 만든 행은 전부 버린다
         # rollback 으로 안 지워지는 것 방지: 남은 흔적 확인

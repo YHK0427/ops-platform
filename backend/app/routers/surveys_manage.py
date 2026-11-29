@@ -310,6 +310,8 @@ async def save_survey(sid: int, body: SurveySave, db: AsyncSession = Depends(get
     new_schema = copy.deepcopy(body.schema_)
     new_set = body.settings.model_dump()
     new_set["team_session_id"] = _same_team_sid(new_schema)
+    if new_set["audience"] == "ANYONE" and next(_people_cfgs(new_schema), None):
+        raise HTTPException(400, "기수원 이름이 밖에 보여서 로그인한 사람만 받을 수 있어요")
     _trashed(s)
     if new_set["team_session_id"] and not (await db.execute(select(Session.id).where(
             Session.id == new_set["team_session_id"], Session.cohort_id == cohort_id))).first():

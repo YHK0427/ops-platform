@@ -31,6 +31,8 @@ def _now():
 
 
 def _rid(ctx):
+    if ctx.kind == "GUEST":  # 계정 없는 응답자 — 식별자는 브라우저 토큰의 해시
+        return ctx.guest_hash
     return ctx.member_id if ctx.kind == "MEMBER" else ctx.user_id
 
 
@@ -66,6 +68,8 @@ async def _my_response(db, s, ctx):
         return None
     if s.anonymity == "ANON":
         cond = SurveyResponse.anon_key == _akey(s, ctx)
+    elif ctx.kind == "GUEST":
+        cond = SurveyResponse.guest_token_hash == ctx.guest_hash
     else:
         cond = (SurveyResponse.member_id if ctx.kind == "MEMBER" else SurveyResponse.user_id) == _rid(ctx)
     return (await db.execute(select(SurveyResponse).where(SurveyResponse.survey_id == s.id, cond))).scalar_one_or_none()
@@ -76,6 +80,8 @@ def _part_col(ctx):
 
 
 async def _participated(db, s, ctx) -> bool:
+    if ctx.kind == "GUEST":  # 완전 익명 + 계정 없음: 식별값이 없어 '냈는지' 확인 불가 (설계상 1인 1회 미적용)
+        return False
     return (await db.execute(select(SurveyParticipation.id).where(
         SurveyParticipation.survey_id == s.id, _part_col(ctx) == _rid(ctx)))).first() is not None
 
@@ -127,6 +133,8 @@ async def my_surveys(db: AsyncSession = Depends(get_db), ctx=Depends(get_respond
 async def _candidate_names(db, s, ctx) -> dict:
     """people/rank(사람) 질문별 후보 [{id, name}] — 비활성 멤버·운영진 제외."""
     snap, out = s.snapshot or {}, {}
+    if ctx.kind == "GUEST":  # 사람 고르기 질문이 있는 설문은 ANYONE 으로 저장 불가
+        return out
     for _, q in iter_questions(s.schema or {}):
         if q.get("hidden") or q["id"] not in (snap.get("candidates") or {}):
             continue
@@ -169,6 +177,14 @@ async def get_my_survey(sid: int, db: AsyncSession = Depends(get_db), ctx=Depend
 @router.put("/{sid}/response")
 async def submit(sid: int, body: dict, db: AsyncSession = Depends(get_db), ctx=Depends(get_respondent)):
     s = await _survey(db, ctx, sid, lock=True)  # survey 행 잠금 → 정원·중복 제출 직렬화
+    return await save_response(db, s, body, ctx)
+
+
+async def save_response(db, s, body, ctx):
+    """제출 저장 본체 — 기수원·운영진 라우터와 공개(계정 없음) 라우터가 함께 쓴다."""
+    guest = ctx.kind == "GUEST"
+    if guest and s.anonymity == "NAMED" and not (ctx.guest_name or "").strip():
+        return JSONResponse({"missing": [], "invalid": {"guest_name": "이름을 입력해 주세요."}}, status_code=422)
     if not _is_open(s):
         raise HTTPException(409, "마감됐어요")
     if s.anonymity == "ANON_STRICT" and await _participated(db, s, ctx):
@@ -196,8 +212,10 @@ async def submit(sid: int, body: dict, db: AsyncSession = Depends(get_db), ctx=D
         owner = _akey(s, ctx)
         found = (await db.execute(select(SurveyFile).where(
             SurveyFile.id.in_(file_ids), SurveyFile.survey_id == s.id))).scalars().all()
+        mine = (lambda f: f.guest_token_hash == ctx.guest_hash) if guest else (
+            lambda f: (f.uploaded_by_kind, f.uploaded_by_id) == (ctx.kind, _rid(ctx)))
         files = [f for f in found if f.response_id in (None, getattr(existing, "id", None)) and (
-            (f.uploaded_by_kind, f.uploaded_by_id) == (ctx.kind, _rid(ctx)) if named else
+            mine(f) if named else
             (f.guest_token_hash == owner or f.response_id is not None))]
         # ponytail: 익명 설문은 연결된 파일의 주인을 지우므로 재제출 때 기존 파일은 response_id 로만 확인
         qof = {f.id: f.question_id for f in files}
@@ -209,17 +227,22 @@ async def submit(sid: int, body: dict, db: AsyncSession = Depends(get_db), ctx=D
         r = existing
         r.answers, r.schema_version, r.team_id = answers, s.schema_version, ctx.team_id
         r.updated_at, r.edit_count = now, (r.edit_count or 0) + 1
+        if guest and named:
+            r.guest_name = ctx.guest_name.strip()[:50]
     else:
         r = SurveyResponse(survey_id=s.id, respondent_kind=ctx.kind, answers=answers,
                            schema_version=s.schema_version, team_id=ctx.team_id)
-        if named:
+        if guest and named:
+            r.guest_token_hash, r.guest_name, r.ip = ctx.guest_hash, ctx.guest_name.strip()[:50], ctx.ip
+        elif named:
             r.member_id, r.user_id = ctx.member_id, ctx.user_id
         elif s.anonymity == "ANON":
             r.anon_key = _akey(s, ctx)
         else:  # 완전 익명: 식별값·시각·수정 기록 없음, 날짜만
             r.submitted_at = now.replace(hour=0, minute=0, second=0, microsecond=0)
-            db.add(SurveyParticipation(survey_id=s.id, respondent_kind=ctx.kind,
-                                       member_id=ctx.member_id, user_id=ctx.user_id))
+            if not guest:
+                db.add(SurveyParticipation(survey_id=s.id, respondent_kind=ctx.kind,
+                                           member_id=ctx.member_id, user_id=ctx.user_id))
         db.add(r)
     await db.flush()
     for f in files:
@@ -238,6 +261,11 @@ async def submit(sid: int, body: dict, db: AsyncSession = Depends(get_db), ctx=D
 async def upload_file(sid: int, request: Request, question_id: str = Form(...), file: UploadFile = File(...),
                       db: AsyncSession = Depends(get_db), ctx=Depends(get_respondent)):
     s = await _survey(db, ctx, sid)
+    return await store_upload(db, s, ctx, request, question_id, file)
+
+
+async def store_upload(db, s, ctx, request, question_id, file):
+    """파일 저장 본체 — 기수원·운영진 라우터와 공개 라우터가 함께 쓴다."""
     if not _is_open(s):
         raise HTTPException(409, "마감됐어요")
     if (s.anonymity == "ANON_STRICT" and await _participated(db, s, ctx)) or (
@@ -282,6 +310,7 @@ async def upload_file(sid: int, request: Request, question_id: str = Form(...), 
     anon = s.anonymity != "NAMED"  # 익명 설문은 올린 사람 id 대신 HMAC 키로만 소유 확인
     db.add(SurveyFile(id=fid, survey_id=s.id, question_id=question_id, stored_name=fid.hex + ext, original_name=name,
                       content_type=ctype, size=size, uploaded_by_kind=ctx.kind,
-                      uploaded_by_id=None if anon else _rid(ctx), guest_token_hash=_akey(s, ctx) if anon else None))
+                      uploaded_by_id=None if anon or ctx.kind == "GUEST" else _rid(ctx),
+                      guest_token_hash=_akey(s, ctx) if anon else (ctx.guest_hash if ctx.kind == "GUEST" else None)))
     await db.commit()
     return {"id": str(fid), "name": name, "size": size}

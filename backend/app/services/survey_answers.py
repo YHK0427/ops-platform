@@ -15,6 +15,9 @@ class RespondentCtx:
     team_id: int | None = None
     cohort_id: int | None = None
     preview: bool = False
+    guest_hash: str | None = None  # kind == "GUEST": guest_token 의 해시
+    guest_name: str | None = None
+    ip: str | None = None
 
 
 class AnswerError(Exception):

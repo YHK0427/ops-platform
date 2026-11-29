@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.deps import get_db
-from app.models import Announcement, ScoringRound
+from app.models import Announcement, ScoringRound, Survey
 
 router = APIRouter(prefix="/go", tags=["share"])
 
@@ -170,12 +170,14 @@ _REDIRECT_JS = """(function () {
   var m = location.pathname.match(/\\/go\\/announcement\\/(\\d+)/);
   var id = m ? m[1] : "";
   var to = "/login";
+  var f = location.pathname.match(/^\\/f\\/[^\\/]+/);  // 설문 링크는 로그인 여부와 무관하게 그대로
   try {
     if (localStorage.getItem("member_access_token")) to = "/member/announcements/" + id;
     else if (localStorage.getItem("ops_access_token")) to = "/announcements";
   } catch (e) {}
+  if (f) to = f[0];
 
-  location.replace(to);
+  if (to !== location.pathname) location.replace(to);
   setTimeout(function () {
     if (!left) show('<a href="' + to + '">계속하려면 여기를 누르세요</a>');
   }, 1200);
@@ -275,6 +277,14 @@ async def _describe(path: str, db: AsyncSession) -> tuple[str, str]:
             return (f"{rnd.name} — 채점",
                     "로그인 없이 이름만 입력하면 됩니다. 눌러서 참여하세요.")
         return ("채점 링크", "링크가 만료되었거나 잘못된 주소입니다.")
+
+    if len(parts) >= 2 and parts[0] == "f":
+        sv = (await db.execute(select(Survey).where(
+            Survey.public_token == parts[1], Survey.deleted_at.is_(None),
+            Survey.status.in_(("OPEN", "PAUSED", "CLOSED"))))).scalar_one_or_none()
+        if sv:
+            return (f"{sv.title} — 설문", "눌러서 설문에 참여하세요.")
+        return ("설문 링크", "링크가 만료되었거나 잘못된 주소입니다.")
 
     if parts[:1] == ["login"] or not parts:
         return (_SITE_NAME, "동아리 운영 시스템입니다.")
