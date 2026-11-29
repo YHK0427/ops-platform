@@ -6,8 +6,10 @@ import { QuestionCard, card, questionsOf } from "./Summary";
 import { answerText, whoOf } from "./PerPerson";
 
 /** 질문 하나를 골라 그 질문의 답을 전부 */
-export function ByQuestion({ s, r, items, names }: {
+export function ByQuestion({ s, r, items, names, strict }: {
     s: Survey; r: SurveyResults; items: SurveyResponseItem[]; names: NonNullable<ResultProps["names"]>;
+    /** 완전 익명 — "응답 N" 번호로도 질문끼리 이어 볼 수 없게 답만 보여준다 */
+    strict?: boolean;
 }) {
     const qs = questionsOf(s);
     const [qid, setQid] = useState(qs[0]?.id);
@@ -30,7 +32,7 @@ export function ByQuestion({ s, r, items, names }: {
                     <ul className="divide-y divide-[var(--color-border)]">
                         {rows.map(({ it, t }) => (
                             <li key={it.id} className="flex flex-col gap-0.5 py-2.5 text-sm sm:flex-row sm:gap-4">
-                                <span className="shrink-0 text-[var(--color-text-secondary)] sm:w-28 sm:truncate">{whoOf(it)}</span>
+                                {!strict && <span className="shrink-0 text-[var(--color-text-secondary)] sm:w-28 sm:truncate">{whoOf(it)}</span>}
                                 <span className="min-w-0 whitespace-pre-wrap break-words">{t}</span>
                             </li>
                         ))}

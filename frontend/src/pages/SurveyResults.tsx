@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ChevronLeft, MoreHorizontal } from "lucide-react";
+import { isAxiosError } from "axios";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -16,8 +17,17 @@ type Tab = "summary" | "question" | "person";
 const TABS: [Tab, string][] = [["summary", "요약"], ["question", "질문별"], ["person", "한 명씩"]];
 const ANON_NOTE = {
     ANON: "익명 설문 — 이름 대신 \"응답 1, 응답 2…\"로 보여요.",
-    ANON_STRICT: "완전 익명 설문 — 운영진도 누가 무엇을 골랐는지 볼 수 없어요. 낸 사람 수와 안 낸 사람만 보여요.",
+    ANON_STRICT: "완전 익명 설문 — 답과 사람을 잇지 않아 한 명씩 보기는 없어요. 낸 사람 수와 안 낸 사람만 보여요.",
 } as const;
+
+/** blob 으로 받은 오류 본문({detail})에서 메시지 꺼내기 */
+async function blobError(e: unknown) {
+    const d = isAxiosError(e) ? e.response?.data : null;
+    if (d instanceof Blob) {
+        try { const j = JSON.parse(await d.text()); if (typeof j.detail === "string") return j.detail; } catch { /* JSON 아님 */ }
+    }
+    return apiErrorMessage(e, "엑셀을 받지 못했어요. 잠시 뒤 다시 해주세요.");
+}
 
 const btn = "h-11 rounded-xl border border-[var(--color-border)] bg-white px-4 text-sm hover:bg-[var(--color-hover)] disabled:opacity-50";
 
@@ -25,7 +35,7 @@ export default function SurveyResults() {
     const id = Number(useParams().id);
     const nav = useNavigate();
     const [sp, setSp] = useSearchParams();
-    const tab = (TABS.find(([t]) => t === sp.get("tab"))?.[0] ?? "summary") as Tab;
+    const picked = (TABS.find(([t]) => t === sp.get("tab"))?.[0] ?? "summary") as Tab;
     const setTab = (t: Tab) => setSp(t === "summary" ? {} : { tab: t }, { replace: true });
     const { data: s, error: sErr } = useSurvey(id);
     const { data: r, error: rErr } = useSurveyResults(id);
@@ -33,13 +43,22 @@ export default function SurveyResults() {
     const close = useSurveyAction(id, "close");
     const [rewardOpen, setRewardOpen] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
+    const [excelBusy, setExcelBusy] = useState(false);
 
     if (sErr || rErr) return <div className="p-10 text-center text-sm text-[var(--color-text-muted)]">{apiErrorMessage(sErr ?? rErr, "설문을 불러오지 못했어요")}</div>;
     if (!s || !r) return <div className="p-10 text-center text-sm text-[var(--color-text-muted)]">불러오는 중…</div>;
 
     const trashed = !!s.deleted_at;
     const canClose = !trashed && (r.status === "OPEN" || r.status === "PAUSED");
-    const excel = () => { setMenuOpen(false); downloadSurveyExcel(id, s.title).catch((e) => toast.error(apiErrorMessage(e))); };
+    const excel = async () => {
+        setMenuOpen(false);
+        if (excelBusy) return;
+        setExcelBusy(true);
+        try { await downloadSurveyExcel(id, s.title); } catch (e) { toast.error(await blobError(e)); } finally { setExcelBusy(false); }
+    };
+    const strict = r.anonymity === "ANON_STRICT";
+    const tabs = strict ? TABS.filter(([t]) => t !== "person") : TABS;
+    const tab: Tab = strict && picked === "person" ? "summary" : picked;
     const closeNow = () => {
         setMenuOpen(false);
         if (!confirm("지금 마감할까요? 더 이상 응답을 받지 않아요.")) return;
@@ -71,7 +90,7 @@ export default function SurveyResults() {
                             </button>
                         </PopoverTrigger>
                         <PopoverContent align="end" className="flex w-48 flex-col p-1.5">
-                            <button type="button" onClick={excel} className="h-11 rounded-md px-3 text-left text-sm hover:bg-[var(--color-hover)]">엑셀로 받기</button>
+                            <button type="button" onClick={excel} disabled={excelBusy} className="h-11 rounded-md px-3 text-left text-sm hover:bg-[var(--color-hover)] disabled:opacity-50">{excelBusy ? "받는 중…" : "엑셀로 받기"}</button>
                             {canClose && <button type="button" onClick={closeNow} className="h-11 rounded-md px-3 text-left text-sm hover:bg-[var(--color-hover)]">지금 마감</button>}
                         </PopoverContent>
                     </Popover>
@@ -83,7 +102,7 @@ export default function SurveyResults() {
                 {trashed && <p role="status" className="rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">휴지통에 있는 설문이에요. 설문 목록의 휴지통에서 되살릴 수 있어요.</p>}
                 <StatsCard s={s} r={r} />
                 <div role="tablist" aria-label="결과 보기" className="flex gap-1.5">
-                    {TABS.map(([t, label]) => (
+                    {tabs.map(([t, label]) => (
                         <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => setTab(t)}
                             className={cn("h-10 rounded-full px-4 text-sm", tab === t ? "bg-gray-900 font-semibold text-white" : "border border-[var(--color-border)] bg-white text-gray-700")}>
                             {label}
@@ -93,11 +112,11 @@ export default function SurveyResults() {
                 {anon && <p className="text-[13px] text-[var(--color-text-secondary)]">{ANON_NOTE[r.anonymity as keyof typeof ANON_NOTE]}</p>}
 
                 {tab === "summary" && <Summary s={s} r={r} />}
-                {tab === "question" && <ByQuestion s={s} r={r} items={items} names={names} />}
-                {tab === "person" && <PerPerson s={s} items={items} names={names} anon={anon} />}
+                {tab === "question" && <ByQuestion s={s} r={r} items={items} names={names} strict={strict} />}
+                {tab === "person" && !strict && <PerPerson s={s} items={items} names={names} anon={anon} />}
 
                 <div className="flex flex-wrap justify-end gap-2 pt-1">
-                    <button type="button" onClick={excel} className={cn(btn, "hidden md:block")}>엑셀로 받기</button>
+                    <button type="button" onClick={excel} disabled={excelBusy} className={cn(btn, "hidden md:block")}>{excelBusy ? "받는 중…" : "엑셀로 받기"}</button>
                     {canClose && <button type="button" onClick={closeNow} disabled={close.isPending}
                         className="hidden h-11 rounded-xl bg-gray-900 px-4 text-sm font-bold text-white hover:opacity-90 disabled:opacity-50 md:block">지금 마감</button>}
                     <button type="button" onClick={() => setRewardOpen(true)} disabled={r.status !== "CLOSED" || trashed}

@@ -20,12 +20,18 @@ function pickTop(rows: RewardRow[], n: number, key: (r: RewardRow) => Key) {
     };
 }
 
-interface ItemState { on: boolean; picked: Set<number>; n: number; score: string; reason: string }
+interface ItemState { on: boolean; picked: Set<number>; tie: Set<number>; n: number; score: string; reason: string }
 
 const box = "h-5 w-5 shrink-0 accent-[var(--color-accent)]";
 const field = "h-10 rounded-lg border border-[var(--color-border)] px-2.5 text-base outline-none focus:border-[var(--color-border-highlight)] sm:text-sm";
 
-function Body({ s, r, data, onClose }: { s: Survey; r: SurveyResults; data: RewardPreview; onClose: () => void }) {
+function Body({ s, r, data, onClose, reload }: {
+    s: Survey; r: SurveyResults; data: RewardPreview; onClose: () => void;
+    /** 지급·취소 뒤(실패 포함) 미리보기를 다시 받아 새로 그린다 — 그동안 버튼은 꺼 둔다 */
+    reload: () => Promise<void>;
+}) {
+    const [busy, setBusy] = useState(false);
+    const after = { onSettled: () => { setBusy(true); void reload(); } };
     const give = useGiveRewards(s.id);
     const cancel = useCancelReward(s.id);
     const qmap = new Map(questionsOf(s).map((q) => [q.id, q]));
@@ -44,14 +50,16 @@ function Body({ s, r, data, onClose }: { s: Survey; r: SurveyResults; data: Rewa
 
     const [st, setSt] = useState<Record<string, ItemState>>(() => Object.fromEntries(data.items.map((it) => {
         const n = defaultN(it);
-        const picked = it.kind === "top" ? pickTop(it.rows, n, keyFor(it)).checked : new Set(it.rows.filter((x) => x.checked).map((x) => x.member_id));
-        return [it.question_id, { on: !it.given && picked.size > 0, picked, n, score: String(it.default_score), reason: it.default_reason }];
+        // 처음엔 서버가 정한 체크·동점 그대로 — 상위 N 을 바꿀 때만 화면에서 다시 계산
+        const picked = new Set(it.rows.filter((x) => x.checked).map((x) => x.member_id));
+        const tie = new Set(it.rows.filter((x) => x.tie).map((x) => x.member_id));
+        return [it.question_id, { on: !it.given && picked.size > 0, picked, tie, n, score: String(it.default_score), reason: it.default_reason }];
     })));
     const set = (qid: string, p: Partial<ItemState>) => setSt((o) => ({ ...o, [qid]: { ...o[qid], ...p } }));
     const toggle = (qid: string, mid: number, on: boolean) => {
         const picked = new Set(st[qid].picked);
         if (on) picked.add(mid); else picked.delete(mid);
-        set(qid, { picked, on: picked.size > 0 && st[qid].on });
+        set(qid, { picked, on: on || (picked.size > 0 && st[qid].on) });
     };
 
     const chosen = data.items.filter((it) => !it.given && st[it.question_id].on && st[it.question_id].picked.size);
@@ -64,11 +72,11 @@ function Body({ s, r, data, onClose }: { s: Survey; r: SurveyResults; data: Rewa
         });
         const bad = items.find((x) => !Number.isInteger(x.score) || x.score < 1 || x.score > 100 || !x.reason);
         if (bad) return toast.error("점수는 1~100, 사유는 비울 수 없어요");
-        give.mutate(items, { onSuccess: () => toast.success(`상점을 줬어요 · ${total}명`) });
+        give.mutate(items, { ...after, onSuccess: () => toast.success(`상점을 줬어요 · ${total}명`) });
     };
     const undo = (it: RewardPreviewItem) => {
         if (!it.given || !confirm(`'${it.title}' 상점을 취소할까요? ${it.given.member_ids.length}명의 +${it.given.score}점을 장부에서 되돌려요.`)) return;
-        cancel.mutate(it.given.reward_id, { onSuccess: () => toast.success("상점 지급을 취소했어요") });
+        cancel.mutate(it.given.reward_id, { ...after, onSuccess: () => toast.success("상점 지급을 취소했어요") });
     };
 
     const teamName = new Map(r.teams.map((t) => [t.id, t.name]));
@@ -85,12 +93,12 @@ function Body({ s, r, data, onClose }: { s: Survey; r: SurveyResults; data: Rewa
                     <div key={it.question_id} className="flex flex-wrap items-center gap-2.5 rounded-2xl border border-[var(--color-border)] bg-gray-50 px-3.5 py-3 text-sm text-[var(--color-text-secondary)]">
                         <span className="rounded-md bg-green-100 px-2 py-0.5 text-[11px] font-bold text-green-700">지급됨</span>
                         <span className="min-w-0 flex-1 break-words">{title} · {it.given.member_ids.length}명 +{it.given.score}</span>
-                        <button type="button" onClick={() => undo(it)} disabled={cancel.isPending}
+                        <button type="button" onClick={() => undo(it)} disabled={cancel.isPending || busy}
                             className="h-9 rounded-lg border border-[var(--color-border)] bg-white px-3 text-[13px] text-gray-900 disabled:opacity-50">지급 취소</button>
                     </div>
                 );
                 const empty = !it.rows.length;
-                const tie = it.kind === "top" ? pickTop(it.rows, x.n, keyFor(it)).tie : new Set(it.rows.filter((y) => y.tie).map((y) => y.member_id));
+                const tie = x.tie;
                 const key = keyFor(it);
                 const pos = (row: RewardRow) => 1 + it.rows.filter((y) => cmp(key(y), key(row)) > 0).length;
                 const tieCount = it.rows.filter((y) => tie.has(y.member_id) && x.picked.has(y.member_id)).length;
@@ -128,8 +136,8 @@ function Body({ s, r, data, onClose }: { s: Survey; r: SurveyResults; data: Rewa
                                     <input type="number" min={1} max={99} value={x.n} aria-label="상위 몇 명" className={cn(field, "h-8 w-14 px-1.5")}
                                         onChange={(e) => {
                                             const n = Math.max(1, Math.min(99, Number(e.target.value) || 1));
-                                            const picked = pickTop(it.rows, n, key).checked;
-                                            set(it.question_id, { n, picked, on: x.on && picked.size > 0 });
+                                            const { checked: picked, tie } = pickTop(it.rows, n, key);
+                                            set(it.question_id, { n, picked, tie, on: x.on && picked.size > 0 });
                                         }} />명
                                 </span>
                             )}
@@ -168,7 +176,7 @@ function Body({ s, r, data, onClose }: { s: Survey; r: SurveyResults; data: Rewa
                 </span>
                 <span className="flex gap-2">
                     <button type="button" onClick={onClose} className="h-12 rounded-xl border border-[var(--color-border)] px-[18px] text-[15px]">닫기</button>
-                    <button type="button" onClick={submit} disabled={!data.can_give || !chosen.length || give.isPending}
+                    <button type="button" onClick={submit} disabled={!data.can_give || !chosen.length || give.isPending || busy}
                         className="h-12 rounded-xl bg-[var(--color-accent)] px-[22px] text-[15px] font-bold text-white hover:opacity-90 disabled:opacity-40">
                         체크한 질문 지급
                     </button>
@@ -179,7 +187,10 @@ function Body({ s, r, data, onClose }: { s: Survey; r: SurveyResults; data: Rewa
 }
 
 export function RewardDialog({ s, r, open, onOpenChange }: { s: Survey; r: SurveyResults; open: boolean; onOpenChange: (v: boolean) => void }) {
-    const { data, dataUpdatedAt, isLoading } = useRewardPreview(s.id, open);
+    const { data, isLoading, refetch } = useRewardPreview(s.id, open);
+    // 창 포커스 같은 뒤쪽 새로고침에는 고치던 점수·사유·체크를 지키고, 지급·취소 뒤에만 새로 그린다
+    const [gen, setGen] = useState(0);
+    const reload = async () => { await refetch(); setGen((g) => g + 1); };
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent className="flex max-h-[calc(100dvh-32px)] max-w-[620px] flex-col gap-4 overflow-y-auto rounded-[20px] bg-white p-5 sm:p-[26px]">
@@ -190,7 +201,7 @@ export function RewardDialog({ s, r, open, onOpenChange }: { s: Survey; r: Surve
                     </DialogDescription>
                 </div>
                 {isLoading || !data ? <p className="py-8 text-center text-sm text-[var(--color-text-muted)]">불러오는 중…</p>
-                    : <Body key={dataUpdatedAt} s={s} r={r} data={data} onClose={() => onOpenChange(false)} />}
+                    : <Body key={gen} s={s} r={r} data={data} reload={reload} onClose={() => onOpenChange(false)} />}
             </DialogContent>
         </Dialog>
     );
