@@ -1,11 +1,12 @@
 import asyncio
 import json
 import logging
+import os
 from datetime import datetime, timedelta, timezone
 
 from arq.connections import RedisSettings
 from arq import cron, func
-from sqlalchemy import select, delete
+from sqlalchemy import select, delete, func as sa_func, or_
 
 from app.config import settings
 from app.logging_config import setup_logging
@@ -692,8 +693,109 @@ async def task_cleanup_snapshots(ctx):
     return {"deleted": res.rowcount}
 
 
+_SURVEY_DIR = "/app/files/uploads/survey"
+
+
+def _hours_left(closes_at, now) -> int:
+    """남은 시간(올림, 최소 1)."""
+    return max(1, -(-int((closes_at - now).total_seconds()) // 3600))
+
+
+def _rm_survey_file(stored_name: str):
+    try:
+        os.remove(os.path.join(_SURVEY_DIR, stored_name))
+    except FileNotFoundError:
+        pass
+
+
+async def _survey_remind(ctx, db, s, now):
+    from app.routers.surveys_manage import _nonrespondents, _responses
+    rows = await _responses(db, s.id)
+    people = await _nonrespondents(db, s, rows)
+    mids = [p["id"] for p in people if p["kind"] == "MEMBER"]
+    uids = [p["id"] for p in people if p["kind"] == "USER"]
+    conds = ([PushSubscription.member_id.in_(mids)] if mids else []) + ([PushSubscription.user_id.in_(uids)] if uids else [])
+    if conds:
+        ids = list((await db.execute(select(PushSubscription.id).where(or_(*conds)))).scalars().all())
+        if ids:
+            await task_send_push(ctx, payload={
+                "title": f"마감 임박 — {s.title}", "body": f"{_hours_left(s.closes_at, now)}시간 남았어요",
+                "url": f"/member/surveys/{s.id}", "tag": f"survey-{s.id}"}, subscription_ids=ids)
+    s.reminded_at = now
+
+
+async def task_survey_tick(ctx):
+    """5분마다 — 예약 열기 · 마감 · 마감 임박 리마인드 · 고아 파일/휴지통 정리. 설문마다 따로 commit."""
+    from app.audit_hook import record_manual_event
+    from app.models import Survey, SurveyFile
+    from app.routers.surveys_manage import open_survey
+    now = datetime.now(timezone.utc)
+    done = {"opened": 0, "closed": 0, "reminded": 0, "files": 0, "purged": 0}
+    async with AsyncSessionLocal() as db:
+        async def ids_of(*conds):
+            return list((await db.execute(select(Survey.id).where(Survey.deleted_at.is_(None), *conds))).scalars().all())
+
+        async def each(key, sids, fn):
+            for sid in sids:
+                try:
+                    s = await db.get(Survey, sid)
+                    await fn(s)
+                    await db.commit()
+                    done[key] += 1
+                except Exception:
+                    await db.rollback()
+                    logger.exception(f"설문 {sid} {key} 처리 실패")
+
+        async def do_open(s):
+            try:
+                async with db.begin_nested():
+                    await open_survey(db, s, push=True, arq_pool=ctx.get("redis"))
+            except Exception as e:  # 검증 실패 — 초안으로 되돌리고 이유를 남긴다
+                s.status, s.opens_at = "DRAFT", None
+                await record_manual_event(db, "SURVEY_SCHED_FAIL", "surveys", s.title, row_id=str(s.id),
+                                          changes={"errors": getattr(e, "errors", None) or [str(e)]})
+
+        async def do_close(s):
+            s.status, s.closed_at = "CLOSED", now
+
+        async def do_remind(s):
+            await _survey_remind(ctx, db, s, now)
+
+        await each("opened", await ids_of(Survey.status == "SCHEDULED", Survey.opens_at <= now), do_open)
+        await each("closed", await ids_of(Survey.status == "OPEN", Survey.closes_at <= now), do_close)
+        await each("reminded", await ids_of(
+            Survey.status == "OPEN", Survey.closes_at.is_not(None), Survey.reminded_at.is_(None),
+            Survey.remind_hours.is_not(None),
+            Survey.closes_at - sa_func.make_interval(0, 0, 0, 0, Survey.remind_hours) <= now), do_remind)
+
+        try:  # 제출 안 된 채 24시간 지난 업로드
+            old = (await db.execute(select(SurveyFile).where(
+                SurveyFile.response_id.is_(None), SurveyFile.created_at < now - timedelta(hours=24)))).scalars().all()
+            for f in old:
+                _rm_survey_file(f.stored_name)
+                await db.delete(f)
+            await db.commit()
+            done["files"] = len(old)
+        except Exception:
+            await db.rollback()
+            logger.exception("설문 고아 파일 정리 실패")
+
+        for sid in list((await db.execute(select(Survey.id).where(
+                Survey.deleted_at < now - timedelta(days=30)))).scalars().all()):  # 휴지통 30일
+            try:
+                for n in (await db.execute(select(SurveyFile.stored_name).where(SurveyFile.survey_id == sid))).scalars().all():
+                    _rm_survey_file(n)
+                await db.delete(await db.get(Survey, sid))
+                await db.commit()
+                done["purged"] += 1
+            except Exception:
+                await db.rollback()
+                logger.exception(f"설문 {sid} 영구 삭제 실패")
+    return done
+
+
 class WorkerSettings:
-    functions = [task_heartbeat, task_infra_snapshot, task_cleanup_access_logs, task_cleanup_snapshots, task_scan_ppt, task_scan_homework, task_scan_excuses, func(task_upload_videos, timeout=7200), func(task_r2_pull_to_disk, timeout=900), func(task_compress_video, timeout=1800), task_naver_login, task_naver_health_check, task_send_push, task_video_upload_reminder]
+    functions = [task_heartbeat, task_infra_snapshot, task_cleanup_access_logs, task_cleanup_snapshots, task_scan_ppt, task_scan_homework, task_scan_excuses, func(task_upload_videos, timeout=7200), func(task_r2_pull_to_disk, timeout=900), func(task_compress_video, timeout=1800), task_naver_login, task_naver_health_check, task_send_push, task_video_upload_reminder, task_survey_tick]
     redis_settings = RedisSettings.from_dsn(settings.REDIS_URL)
     on_startup = startup
     # 기본값 3600초라 시간당 한 번만 기록돼 감시용으로 못 쓴다. 1분으로 당겨
@@ -705,6 +807,7 @@ class WorkerSettings:
         cron(task_cleanup_access_logs, hour={4}, minute={30}),
         # 워커 시계는 UTC — 14:00 UTC = 23:00 KST (세션 다음 날 오후 11시)
         cron(task_video_upload_reminder, hour={14}, minute={0}),
+        cron(task_survey_tick, minute=set(range(0, 60, 5))),
         cron(task_cleanup_snapshots, hour={4}, minute={35}),
         # 그래프의 해상도가 여기서 정해진다. 1분마다 한 줄.
         cron(task_infra_snapshot, minute=set(range(60)), run_at_startup=True),

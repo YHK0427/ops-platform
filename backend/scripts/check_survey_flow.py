@@ -661,6 +661,81 @@ async def block_public_http(db):
         await rd.aclose()
 
 
+async def block_tick(db, cohort_id):
+    """7) cron task_survey_tick 직접 호출 — 예약 열기·마감·리마인드·고아 파일·휴지통 (commit 되므로 끝에 삭제)"""
+    import os
+    from datetime import datetime, timedelta, timezone
+    from app.worker import task_survey_tick, _hours_left
+    now = datetime.now(timezone.utc)
+    assert _hours_left(now + timedelta(minutes=1), now) == 1 and _hours_left(now + timedelta(minutes=61), now) == 2
+    q = {"id": "q_text01", "type": "short", "title": "한마디", "description": "", "image": None,
+         "required": True, "hidden": False, "config": {}}
+    schema = {"pages": [{"id": "p_page01", "title": "", "description": "", "questions": [q]}]}
+
+    def mk(**kw):
+        return Survey(cohort_id=cohort_id, title="__check_survey__", public_token=secrets.token_urlsafe(32),
+                      schema=schema, **kw)
+    sch = mk(status="SCHEDULED", opens_at=now - timedelta(minutes=1))
+    bad = mk(status="SCHEDULED", opens_at=now - timedelta(minutes=1), audience="SELECTED")  # 대상 없음 → 검증 실패
+    exp = mk(status="OPEN", closes_at=now - timedelta(minutes=1))
+    rem = mk(status="OPEN", closes_at=now + timedelta(hours=1), remind_hours=3)
+    far = mk(status="OPEN", closes_at=now + timedelta(hours=10), remind_hours=3)
+    old = mk(deleted_at=now - timedelta(days=31))
+    db.add_all([sch, bad, exp, rem, far, old])
+    await db.flush()
+    keep = mk(status="DRAFT")
+    db.add(keep)
+    await db.flush()
+    os.makedirs("/app/files/uploads/survey", exist_ok=True)
+    fnames = ["__chk_orphan.bin", "__chk_fresh.bin", "__chk_trash.bin"]
+    for n in fnames:
+        open(f"/app/files/uploads/survey/{n}", "wb").write(b"x")
+    db.add_all([
+        SurveyFile(survey_id=keep.id, question_id="q", stored_name=fnames[0], original_name="a", content_type="x", size=1,
+                   uploaded_by_kind="GUEST", created_at=now - timedelta(hours=25)),
+        SurveyFile(survey_id=keep.id, question_id="q", stored_name=fnames[1], original_name="b", content_type="x", size=1,
+                   uploaded_by_kind="GUEST"),
+        SurveyFile(survey_id=old.id, question_id="q", stored_name=fnames[2], original_name="c", content_type="x", size=1,
+                   uploaded_by_kind="GUEST")])
+    ids = [x.id for x in (sch, bad, exp, rem, far, old, keep)]
+    I = dict(zip("sch bad exp rem far old keep".split(), ids))
+    await db.commit()
+    try:
+        r = await task_survey_tick({"redis": None})
+        print("  tick:", r)
+        db.expire_all()
+        g = {i: await db.get(Survey, i) for i in ids}
+        assert g[I['sch']].status == "OPEN" and g[I['sch']].snapshot is not None, "예약 → OPEN"
+        assert g[I['bad']].status == "DRAFT" and g[I['bad']].opens_at is None, "검증 실패 → DRAFT"
+        ev = (await db.execute(select(AuditLog).where(AuditLog.operation == "SURVEY_SCHED_FAIL",
+                                                      AuditLog.row_id == str(I['bad'])))).scalars().all()
+        assert ev, "검증 실패 감사 기록"
+        assert g[I['exp']].status == "CLOSED" and g[I['exp']].closed_at is not None, "마감"
+        assert g[I['rem']].status == "OPEN" and g[I['rem']].reminded_at is not None, "리마인드"
+        assert g[I['far']].reminded_at is None, "아직 리마인드 시각 전"
+        assert g[I['old']] is None, "휴지통 30일 → 삭제"
+        left = (await db.execute(select(SurveyFile.stored_name).where(SurveyFile.stored_name.in_(fnames)))).scalars().all()
+        assert left == [fnames[1]], f"고아·휴지통 파일 행 삭제: {left}"
+        assert [os.path.exists(f"/app/files/uploads/survey/{n}") for n in fnames] == [False, True, False], "디스크 파일"
+        await task_survey_tick({"redis": None})  # 두 번째는 변화 없음
+        db.expire_all()
+        assert (await db.get(Survey, I['rem'])).reminded_at is not None
+        print("  OK  예약·마감·리마인드·파일·휴지통")
+    finally:
+        await db.rollback()
+        for i in ids:
+            sv = await db.get(Survey, i)
+            if sv:
+                await db.delete(sv)
+        await db.execute(AuditLog.__table__.delete().where(AuditLog.operation == "SURVEY_SCHED_FAIL"))
+        await db.commit()
+        for n in fnames:
+            try:
+                os.remove(f"/app/files/uploads/survey/{n}")
+            except FileNotFoundError:
+                pass
+
+
 async def main():
     async with AsyncSessionLocal() as db:
         cohort_id = (await db.execute(select(Cohort.id).order_by(Cohort.id.desc()))).scalars().first()
@@ -682,6 +757,9 @@ async def main():
             print("[6] 공개 링크 (HTTP)")
             await db.rollback()
             await block_public_http(db)
+            print("[7] cron task_survey_tick")
+            await db.rollback()
+            await block_tick(db, cohort_id)
         finally:
             await db.rollback()  # 위 블록이 만든 행은 전부 버린다
         # rollback 으로 안 지워지는 것 방지: 남은 흔적 확인
