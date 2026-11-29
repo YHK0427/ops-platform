@@ -64,10 +64,11 @@ export function ShareRow({ token, qrOpen = false }: { token: string | null; qrOp
 const ANON_SUMMARY = { NAMED: "실명", ANON: "익명 · 마감 전 수정 가능", ANON_STRICT: "완전 익명 · 한 번 내면 못 고쳐요" } as const;
 
 /** 시작 창 — 대상·마감·익명 요약, 지금/예약, 푸시, 링크·QR */
-export function PublishDialog({ open, onOpenChange, survey, settings: s, schema, flush }: {
+export function PublishDialog({ open, onOpenChange, survey, settings: s, schema, flush, onOpenSettings }: {
     open: boolean; onOpenChange: (v: boolean) => void; survey: Survey; settings: SurveySettings; schema: SurveySchema;
     /** 시작 전에 고친 것 먼저 저장 — 실패하면 false */
     flush: () => Promise<boolean>;
+    onOpenSettings: () => void;
 }) {
     const [when, setWhen] = useState<"now" | "later">("now");
     const [at, setAt] = useState("");
@@ -85,8 +86,12 @@ export function PublishDialog({ open, onOpenChange, survey, settings: s, schema,
     const close = [s.closes_at && fmtWhen(s.closes_at), s.max_responses && `선착순 ${s.max_responses}명`].filter(Boolean).join(" · ") || "정하지 않음";
     const minAt = (() => { const d = new Date(Date.now() + 60_000); d.setSeconds(0, 0); return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16); })();
 
+    // 마감이 이미 지났거나 시작보다 앞이면 시작 못 함 (서버도 400)
+    const closeErr = !s.closes_at ? "" : new Date(s.closes_at) <= new Date() ? "마감 시각이 이미 지났어요"
+        : when === "later" && at && new Date(s.closes_at) <= new Date(at) ? "마감이 시작보다 앞이에요" : "";
     const start = async () => {
         setErr("");
+        if (closeErr) return;
         if (when === "later" && (!at || new Date(at) <= new Date())) return setErr("시작 시각은 지금보다 뒤여야 해요");
         setBusy(true);
         try {
@@ -139,11 +144,17 @@ export function PublishDialog({ open, onOpenChange, survey, settings: s, schema,
                     <Switch checked={push} onCheckedChange={setPush} aria-label="대상에게 푸시 알림" />
                 </label>
                 <ShareRow token={survey.public_token} />
+                {closeErr && (
+                    <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm font-medium text-red-700">
+                        {closeErr}
+                        <button type="button" onClick={onOpenSettings} className="h-9 rounded-lg bg-white px-3 font-bold text-red-700 ring-1 ring-red-200 hover:bg-red-100">설정 열기</button>
+                    </div>
+                )}
                 {err && <p role="alert" className="text-sm font-medium text-red-600">{err}</p>}
                 <div className="flex justify-end gap-2">
                     <button type="button" disabled={busy} onClick={() => onOpenChange(false)}
                         className="h-12 rounded-xl border border-[var(--color-border)] bg-white px-[18px] text-[15px] hover:bg-[var(--color-hover)]">취소</button>
-                    <button type="button" disabled={busy} onClick={() => void start()}
+                    <button type="button" disabled={busy || !!closeErr} onClick={() => void start()}
                         className="flex h-12 items-center gap-2 rounded-xl bg-[var(--color-accent-hover)] px-[22px] text-[15px] font-bold text-white disabled:opacity-60">
                         {busy && <Loader2 className="h-4 w-4 animate-spin" />}{when === "now" ? "시작" : "예약하기"}
                     </button>
@@ -264,6 +275,7 @@ export function StatusActions({ survey, mobile, onPublish, onShare, onNeedLaterC
                 </div>
             );
         case "PAUSED":
+        case "CLOSED":
             return (
                 <div className="flex items-center gap-2">
                     {!mobile && <button type="button" className={btn} onClick={onShare}><QrCode className="h-4 w-4" aria-hidden />링크·QR</button>}

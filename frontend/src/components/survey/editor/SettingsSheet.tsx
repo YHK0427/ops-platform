@@ -56,14 +56,19 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
  * 설정 — 컴퓨터는 오른쪽 패널, 휴대폰은 아래에서 올라오는 시트. 바꾸면 바로 문서에 들어가고 자동 저장된다.
  * savedAnonymity: 응답이 있을 때 서버에 저장된 값 — 그보다 실명 쪽으로는 못 고른다.
  */
-export function SettingsSheet({ open, onOpenChange, mobile, settings: s, schema, onChange, responseCount, savedAnonymity }: {
+export function SettingsSheet({ open, onOpenChange, mobile, settings: s, schema, onChange, responseCount, savedAnonymity, opensAt }: {
     open: boolean; onOpenChange: (v: boolean) => void; mobile: boolean;
     settings: SurveySettings; schema: SurveySchema; onChange: (patch: Partial<SurveySettings>) => void;
     responseCount: number; savedAnonymity: Anonymity;
+    /** 예약된 시작 시각 — 마감이 그보다 앞이면 알린다 */
+    opensAt?: string | null;
 }) {
     const people = hasPeopleQuestion(schema);
     const team = hasSameTeam(schema);
     const close = localParts(s.closes_at);
+    const today = localParts(new Date().toISOString()).date;
+    const closeWarn = !s.closes_at ? "" : new Date(s.closes_at) <= new Date() ? "마감 시각이 이미 지났어요"
+        : opensAt && new Date(s.closes_at) <= new Date(opensAt) ? "마감이 시작 예약보다 앞이에요" : "";
     const strict = s.anonymity === "ANON_STRICT";
     const radios: [Audience, string, string?][] = [
         ["MEMBERS_STAFF", "기수원 + 운영진", "기본"],
@@ -125,7 +130,7 @@ export function SettingsSheet({ open, onOpenChange, mobile, settings: s, schema,
 
                 <Group title="언제까지">
                     <div className="flex flex-wrap gap-2">
-                        <input type="date" aria-label="마감 날짜" value={close.date} className={cn(field, "min-w-0 flex-[1_1_150px]")}
+                        <input type="date" aria-label="마감 날짜" value={close.date} min={today} className={cn(field, "min-w-0 flex-[1_1_150px]")}
                             onChange={(e) => onChange({ closes_at: e.target.value ? toIso(e.target.value, close.time) : null })} />
                         <input type="time" aria-label="마감 시각" value={close.time} disabled={!close.date} className={cn(field, "min-w-0 flex-[0_1_150px] disabled:opacity-40")}
                             onChange={(e) => close.date && onChange({ closes_at: toIso(close.date, e.target.value) })} />
@@ -135,6 +140,7 @@ export function SettingsSheet({ open, onOpenChange, mobile, settings: s, schema,
                             </button>
                         )}
                     </div>
+                    {closeWarn && <p role="alert" className="-mt-1 text-sm font-medium text-red-600">{closeWarn}</p>}
                     <label className="flex flex-wrap items-center gap-2 text-sm">
                         <input type="checkbox" className={check} checked={s.max_responses != null}
                             onChange={(e) => onChange({ max_responses: e.target.checked ? 30 : null })} />

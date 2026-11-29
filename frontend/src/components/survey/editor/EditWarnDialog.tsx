@@ -3,7 +3,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 import type { Audience, Blocked, NeedsAck, Survey, SurveyQuestion } from "@/types/survey";
-import { cloneQuestion, reduce, type EditorDoc } from "./useEditorState";
+import { cloneQuestion, hasPeopleQuestion, reduce, type EditorDoc } from "./useEditorState";
 import { AUD_LABEL } from "./SettingsSheet";
 import { fmtWhen } from "./PublishDialog";
 
@@ -77,6 +77,13 @@ function needText(n: NeedsAck): { head: string; sub?: string; yes: Choice; no: C
     switch (n.kind) {
         case "option_removed": {
             const label = String(d.label || "선택지");
+            if (!k) {
+                return {
+                    head: `'${label}' 선택지를 지워요`, sub: `${q(d.title)} 질문 · 아직 고른 사람이 없어요`,
+                    yes: ["지우기", "결과에는 \"지운 선택지\"로 남아요."],
+                    no: ["이름만 바꾸기", "오타였다면 이걸로. 같은 선택지로 이어져요."],
+                };
+            }
             return {
                 head: `'${label}'${eul(label)} 이미 ${k}명이 골랐어요`, sub: `${q(d.title)} 질문`,
                 yes: [`지우기 — ${k}명의 답은 결과에 남겨두기`, "결과에 \"지운 선택지\"로 따로 보여요. 새로 답하는 사람에겐 안 보여요."],
@@ -85,7 +92,7 @@ function needText(n: NeedsAck): { head: string; sub?: string; yes: Choice; no: C
         }
         case "question_removed":
             return {
-                head: `${q(d.title)} 질문에 ${k}명이 답했어요`,
+                head: k ? `${q(d.title)} 질문에 ${k}명이 답했어요` : `${q(d.title)} 질문을 지워요 · 아직 답한 사람이 없어요`,
                 yes: ["지우기 — 답은 숨겨서 보관", "결과의 \"지운 질문\"에 남아 있어 다시 볼 수 있어요."],
                 no: ["지우지 않기", "질문을 원래 자리로 되돌려요."],
             };
@@ -154,16 +161,19 @@ const radioCls = (on: boolean) => cn("flex cursor-pointer items-start gap-2.5 ro
 export function NeedsAckDialog({ items, doc, server, mobile, onSave, onCancel }: {
     items: NeedsAck[]; doc: EditorDoc; server: Survey; mobile: boolean;
     onSave: (d: EditorDoc, acks: { kind: string; ref: string }[]) => void;
-    onCancel: (d: EditorDoc) => void;
+    /** acks = 되돌릴 수 없어 그대로 둘 것 (보통 비어 있음) */
+    onCancel: (d: EditorDoc, acks: { kind: string; ref: string }[]) => void;
 }) {
     const [pick, setPick] = useState<Record<string, "yes" | "no">>({});
     const [names, setNames] = useState<Record<string, string>>({});
     const key = (n: NeedsAck) => `${n.kind}:${n.ref}`;
+    // 사람 고르기 질문이 있으면 "링크 있는 누구나"로 되돌릴 수 없다 (되돌려도 바로 다시 바뀐다)
+    const noRevert = (n: NeedsAck) => n.kind === "audience_reduced" && server.audience === "ANYONE" && hasPeopleQuestion(doc.schema);
     const build = (all: "keep" | "pick") => {
         let d = doc;
         const acks: { kind: string; ref: string }[] = [];
         for (const n of items) {
-            if (all === "pick" && (pick[key(n)] ?? "yes") === "yes") acks.push({ kind: n.kind, ref: n.ref });
+            if ((all === "pick" || noRevert(n)) && (pick[key(n)] ?? "yes") === "yes") acks.push({ kind: n.kind, ref: n.ref });
             else d = revertNeed(d, n, server, names[key(n)]);
         }
         return { d, acks };
@@ -173,14 +183,14 @@ export function NeedsAckDialog({ items, doc, server, mobile, onSave, onCancel }:
     return (
         <Shell mobile={mobile} title={one ? needText(one).head : `응답에 영향을 주는 수정이 ${items.length}개 있어요`}
             desc={one ? needText(one).sub : "하나씩 골라주세요. 이미 받은 답은 어느 쪽이든 지워지지 않아요."}
-            onClose={() => { const { d } = build("keep"); onCancel(d); }}>
+            onClose={() => { const { d, acks } = build("keep"); onCancel(d, acks); }}>
             {items.map((n) => {
                 const t = needText(n), k = key(n), v = pick[k] ?? "yes";
                 const srvLabel = n.kind === "option_removed" ? String((n.detail as unknown as Record<string, unknown>).label ?? "") : "";
                 return (
                     <div key={k} role="radiogroup" aria-label={t.head} className="flex flex-col gap-2">
                         {!one && <p className="text-sm font-bold">{t.head}{t.sub && <span className="ml-1 font-normal text-[var(--color-text-secondary)]">· {t.sub}</span>}</p>}
-                        {(["yes", "no"] as const).map((c) => (
+                        {(["yes", "no"] as const).filter((c) => c === "yes" || !noRevert(n)).map((c) => (
                             <label key={c} className={radioCls(v === c)}>
                                 <input type="radio" name={`ack-${k}`} checked={v === c} onChange={() => setPick((p) => ({ ...p, [k]: c }))}
                                     className="mt-[3px] h-4 w-4 shrink-0 accent-[var(--color-accent-hover)]" />
@@ -199,7 +209,7 @@ export function NeedsAckDialog({ items, doc, server, mobile, onSave, onCancel }:
                 );
             })}
             <div className="flex justify-end gap-2 pt-1">
-                <button type="button" onClick={() => { const { d } = build("keep"); onCancel(d); }}
+                <button type="button" onClick={() => { const { d, acks } = build("keep"); onCancel(d, acks); }}
                     className="h-11 rounded-xl border border-[var(--color-border)] bg-white px-4 text-sm hover:bg-[var(--color-hover)]">
                     취소 (바꾸기 전으로)
                 </button>
@@ -214,17 +224,18 @@ export function NeedsAckDialog({ items, doc, server, mobile, onSave, onCancel }:
 
 // ── 막아둔 변경 (422 blocked) ──────────────────────────────────────────────
 
-function blockedText(b: Blocked, n: number): { head: string; body: string; copy: boolean } {
+/** copy = 새 질문으로 복사해서 바꾸기 (종류 바꾸기만), dup = 설문 복제 제안 (명단·회차) */
+function blockedText(b: Blocked, n: number): { head: string; body: string; copy: boolean; dup?: boolean } {
     const d = b.detail as unknown as Record<string, unknown>;
     switch (b.kind) {
         case "type_changed":
-            return { head: "질문 종류는 바꿀 수 없어요", body: `${q(d.title)}에 이미 ${n}명이 답했어요. 종류를 바꾸면 그 답을 읽을 수 없게 돼요.`, copy: true };
+            return { head: "질문 종류는 바꿀 수 없어요", body: `${q(d.title)} — 응답이 이미 ${n}개 들어와 있어요. 종류를 바꾸면 받은 답을 읽을 수 없게 돼요.`, copy: true };
         case "roster_changed":
-            return { head: "후보 명단은 바꿀 수 없어요", body: `${q(d.title)}에 이미 ${n}명이 답했어요. 명단이나 회차를 바꾸면 받은 표가 엉켜요.`, copy: true };
+            return { head: "후보 명단은 바꿀 수 없어요", body: `${q(d.title)} — 응답이 이미 ${n}개 들어와 있어요. 명단이나 회차를 바꾸면 받은 표가 엉켜요. 다른 명단으로 받으려면 설문을 복제해서 새로 만들어요.`, copy: false, dup: true };
         case "anonymity_weakened":
             return { head: "실명 쪽으로는 바꿀 수 없어요", body: "익명으로 받기로 한 약속이라, 응답이 들어온 뒤에는 바꿀 수 없어요.", copy: false };
         case "team_session_changed":
-            return { head: "팀 회차는 바꿀 수 없어요", body: "이미 받은 답이 그 회차 팀 기준이에요. 다른 회차로 하려면 설문을 복제해서 새로 만들어요.", copy: false };
+            return { head: "팀 회차는 바꿀 수 없어요", body: "이미 받은 답이 그 회차 팀 기준이에요. 다른 회차로 하려면 설문을 복제해서 새로 만들어요.", copy: false, dup: true };
         default:
             return { head: "응답이 있어 바꿀 수 없어요", body: String(d.title ?? ""), copy: false };
     }
@@ -252,9 +263,11 @@ function revertBlocked(d: EditorDoc, b: Blocked, server: Survey): EditorDoc {
 }
 
 /** 막아둔 변경 — 항목마다 [새 질문으로 복사해서 바꾸기] 또는 [그냥 두기]. 고를 때마다 onApply(새 문서, 남은 항목) */
-export function BlockedDialog({ items, doc, server, mobile, onApply }: {
+export function BlockedDialog({ items, doc, server, mobile, onApply, onDuplicate }: {
     items: Blocked[]; doc: EditorDoc; server: Survey; mobile: boolean;
     onApply: (d: EditorDoc, rest: Blocked[]) => void;
+    /** 이 설문은 원래대로 두고, 복제본을 만들어 거기서 고치기 */
+    onDuplicate: (d: EditorDoc) => void;
 }) {
     const n = server.response_count ?? 0;
     const first = blockedText(items[0], n);
@@ -269,6 +282,13 @@ export function BlockedDialog({ items, doc, server, mobile, onApply }: {
                 return (
                     <div key={`${b.kind}:${b.ref}`} className="flex flex-col gap-2">
                         {!one && <p className="text-sm"><b>{t.head}</b> <span className="text-[var(--color-text-secondary)]">{t.body}</span></p>}
+                        {t.dup && (
+                            <button type="button" onClick={() => onDuplicate(items.reduce((acc, x) => revertBlocked(acc, x, server), doc))}
+                                className="flex min-h-[56px] flex-col gap-0.5 rounded-[14px] border-[1.5px] border-[var(--color-accent-hover)] bg-rose-50 px-3.5 py-2.5 text-left text-[15px] font-bold">
+                                설문 복제해서 새로 만들기
+                                <span className="text-xs font-normal text-[var(--color-text-secondary)]">이 설문은 원래대로 두고, 복제본을 열어요</span>
+                            </button>
+                        )}
                         {t.copy && (
                             <button type="button" onClick={() => resolve(b, "copy")}
                                 className="flex min-h-[56px] flex-col gap-0.5 rounded-[14px] border-[1.5px] border-[var(--color-accent-hover)] bg-rose-50 px-3.5 py-2.5 text-left text-[15px] font-bold">
@@ -278,7 +298,7 @@ export function BlockedDialog({ items, doc, server, mobile, onApply }: {
                         )}
                         <button type="button" onClick={() => resolve(b, "keep")}
                             className="h-[50px] rounded-[14px] border border-[var(--color-border)] bg-white text-[15px] hover:bg-[var(--color-hover)]">
-                            {t.copy ? "그냥 두기" : "알겠어요 — 원래대로 두기"}
+                            {t.copy || t.dup ? "그냥 두기" : "알겠어요 — 원래대로 두기"}
                         </button>
                     </div>
                 );

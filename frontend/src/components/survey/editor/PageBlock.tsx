@@ -57,7 +57,10 @@ export interface EditorUI {
     startSelect: (id: string) => void;
 }
 
-const typing = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest("input, textarea, select, [contenteditable=true]");
+const NOT_TEXT = ["checkbox", "radio", "button", "submit", "reset", "range", "color", "file", "image"];
+/** 글 쓰는 칸 안인가 — 체크박스·라디오·버튼은 아니다 (단축키·Shift+클릭을 막지 않게) */
+export const typing = (t: EventTarget | null) => t instanceof HTMLElement && (!!t.closest("textarea, select, [contenteditable=true]")
+    || (t instanceof HTMLInputElement && !NOT_TEXT.includes(t.type)));
 
 /** 카드 둘레 — Shift+클릭(컴퓨터) / 길게 누르기(휴대폰) 로 선택 */
 function Selectable({ id, ui, children }: { id: string; ui: EditorUI; children: ReactNode }) {

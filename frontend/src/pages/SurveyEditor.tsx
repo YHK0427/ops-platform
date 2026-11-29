@@ -12,17 +12,17 @@ import { Button } from "@/components/ui/button";
 import {
     AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { surveyKeys, useSaveSurvey, useSurvey } from "@/hooks/useSurveys";
+import { surveyKeys, useCreateSurvey, useSaveSurvey, useSurvey } from "@/hooks/useSurveys";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { newId, type Blocked, type NeedsAck, type QuestionType, type Survey, type SurveyQuestion } from "@/types/survey";
 import { newQuestion, registry } from "@/components/survey/questions/registry";
-import { settingsOf, useEditorState, type EditorDoc } from "@/components/survey/editor/useEditorState";
+import { hasPeopleQuestion, settingsOf, useEditorState, type EditorDoc } from "@/components/survey/editor/useEditorState";
 import { PageBlock, type EditorUI } from "@/components/survey/editor/PageBlock";
 import { questionSummary } from "@/components/survey/editor/QuestionCard";
 import { Outline, dropTarget, flatIds } from "@/components/survey/editor/Outline";
 import { PreviewPhone } from "@/components/survey/editor/PreviewPhone";
 import { TypeSheet } from "@/components/survey/editor/TypeMenu";
-import { pageLabel } from "@/components/survey/editor/PageBlock";
+import { pageLabel, typing as typingIn } from "@/components/survey/editor/PageBlock";
 import { pasteable, useClipboard } from "@/components/survey/editor/useClipboard";
 import { MobileSelection, SelectionBar, type SelectionActions } from "@/components/survey/editor/SelectionBar";
 import { ANON_LABEL, AUD_LABEL, SettingsSheet } from "@/components/survey/editor/SettingsSheet";
@@ -37,7 +37,6 @@ const docOf = (s: Survey): EditorDoc => ({
 });
 
 const STATUS: Record<string, string> = { DRAFT: "작성 중", SCHEDULED: "예약됨", OPEN: "응답 받는 중", PAUSED: "잠시 멈춤", CLOSED: "마감" };
-const typingIn = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest("input, textarea, select, [contenteditable=true]");
 
 const mq = "(max-width: 767px)";
 function useIsMobile() {
@@ -105,6 +104,8 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
     const [saveState, setSaveState] = useState<SaveState>("saved");
     const [conflictOpen, setConflictOpen] = useState(false);
     const [warn, setWarn] = useState<Warn>(null);
+    const heldRef = useRef(false);
+    useEffect(() => { heldRef.current = !!warn; });
     const [tick, setTick] = useState(0);
     const { markSaved } = st;
     const showConflict = useCallback((v?: number) => {
@@ -130,8 +131,17 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
                 });
                 version.current = s.schema_version;
                 failed.current = null;
-                savedRef.current = d;
-                markSaved(d);
+                if (acks.length && docRef.current === d && s.schema) {
+                    // 확인하고 지운 질문·선택지는 서버가 숨김으로 남긴다 — 그 사이 안 고쳤으면 바로 그 모습으로
+                    const nd = { ...d, schema: s.schema };
+                    docRef.current = nd;
+                    savedRef.current = nd;
+                    dispatch({ type: "set", doc: nd });
+                    markSaved(nd);
+                } else {
+                    savedRef.current = d;
+                    markSaved(d);
+                }
                 setSaveState("saved");
                 return true;
             } catch {
@@ -142,9 +152,9 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
         })();
         inFlight.current = run;
         try { return await run; } finally { inFlight.current = null; setTick((t) => t + 1); }
-    }, [save, markSaved]);
-    /** 지금 문서까지 다 저장 (나가기·시작 전에) */
-    const flush = useCallback(() => doSave(docRef.current), [doSave]);
+    }, [save, markSaved, dispatch]);
+    /** 지금 문서까지 다 저장 (나가기·시작 전에) — 수정 확인 창이 떠 있으면 보내지 않는다 (서버가 또 거절) */
+    const flush = useCallback(() => (heldRef.current ? Promise.resolve(false) : doSave(docRef.current)), [doSave]);
     const flushRef = useRef(flush);
     useEffect(() => { flushRef.current = flush; });
     useEffect(() => {
@@ -295,7 +305,7 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
     const qsOf = (ids: string[]) => ids.map((id) => all.find((x) => x.q.id === id)!.q);
     const copyQs = (ids: string[]) => {
         if (!ids.length) return;
-        clip.copy(qsOf(ids));
+        clip.copy(qsOf(ids), sid);
         toast.success(`질문 ${ids.length}개를 복사했어요`, { description: "다른 설문을 열면 Ctrl+V 나 맨 아래 \"붙여넣기\"로 넣어요" });
     };
     /** 붙여넣기 — at 이 없으면 고른 질문(없으면 펼친 질문) 바로 뒤, 그것도 없으면 맨 끝 */
@@ -376,7 +386,7 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
                 if (k === "x") { removeQuestions(ids); clearSel(); }
                 return;
             }
-            if (mod && k === "v") { const qs = clip.read(); if (qs) { e.preventDefault(); paste(qs); } return; }
+            if (mod && k === "v") { const qs = clip.read(sid); if (qs) { e.preventDefault(); paste(qs); } return; }
             if (mod && k === "d") { const ids = targets(); if (ids.length) { e.preventDefault(); dispatch({ type: "duplicate", ids }); clearSel(); } return; }
             if (e.key === "Delete") { const ids = targets(); if (ids.length) { e.preventDefault(); removeQuestions(ids); clearSel(); } }
         };
@@ -392,16 +402,17 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
     const [publishOpen, setPublishOpen] = useState(false);
     const [shareOpen, setShareOpen] = useState(false);
     const [importOpen, setImportOpen] = useState(false);
+    const duplicate = useCreateSurvey();
     /** 확인 창에서 고른 대로 만든 문서로 바꾸고 저장을 다시 연다 */
     const takeDoc = (d: EditorDoc) => { if (d !== doc) dispatch({ type: "set", doc: d }); failed.current = null; };
     // 사람 고르기가 생겨 "링크 있는 누구나"가 자동으로 바뀌면 알린다 (useEditorState 가 바꾼다)
     const prevAud = useRef(doc.settings.audience);
     useEffect(() => {
-        if (prevAud.current === "ANYONE" && doc.settings.audience !== "ANYONE") {
+        if (prevAud.current === "ANYONE" && doc.settings.audience === "MEMBERS_STAFF" && hasPeopleQuestion(doc.schema)) {
             toast("대상을 '기수원+운영진'으로 바꿨어요", { description: "사람 고르기 질문이 있으면 기수원 이름이 밖에 보여서 로그인한 사람만 받아요" });
         }
         prevAud.current = doc.settings.audience;
-    }, [doc.settings.audience]);
+    }, [doc.settings.audience, doc.schema]);
 
     const setBranch = useCallback((q: SurveyQuestion, on: boolean) => {
         setBranchForced((s) => { const n = new Set(s); if (on) n.add(q.id); else n.delete(q.id); return n; });
@@ -603,7 +614,7 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
                                 <div className="flex flex-col items-center gap-2">
                                     {clip.count > 0 && (
                                         <div className="flex w-full items-center gap-1 rounded-2xl border-[1.5px] border-dashed border-[var(--color-accent)] bg-rose-50/60">
-                                            <button type="button" onClick={() => paste(clip.read(), true)}
+                                            <button type="button" onClick={() => paste(clip.read(sid), true)}
                                                 className="flex h-12 flex-1 items-center justify-center gap-2 text-sm font-bold text-[var(--color-accent-hover)]">
                                                 <ClipboardPaste className="h-4 w-4" aria-hidden />복사한 질문 {clip.count}개 — 여기에 붙여넣기
                                             </button>
@@ -627,7 +638,7 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
             </div>
 
             {mobile && selecting && <MobileSelection {...selActions} />}
-            {!mobile && sel.length > 0 && <SelectionBar {...selActions} />}
+            {!mobile && sel.length > 0 && <SelectionBar {...selActions} top={responses > 0 ? 124 : 76} />}
             {mobile && tab === "edit" && !selecting && (
                 <div className="fixed inset-x-0 z-30 border-t border-[var(--color-border)] bg-white/95 px-3 pt-2 backdrop-blur-md"
                     style={{ bottom: kbInset, paddingBottom: kbInset ? 8 : "max(8px, env(safe-area-inset-bottom))" }}>
@@ -684,14 +695,22 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
             )}
 
             <SettingsSheet open={settingsOpen} onOpenChange={setSettingsOpen} mobile={mobile} settings={s} schema={schema}
-                onChange={(patch) => dispatch({ type: "settings", patch })} responseCount={responses} savedAnonymity={latest.anonymity} />
-            {publishOpen && <PublishDialog open onOpenChange={setPublishOpen} survey={latest} settings={s} schema={schema} flush={flush} />}
+                onChange={(patch) => dispatch({ type: "settings", patch })} responseCount={responses} savedAnonymity={latest.anonymity}
+                opensAt={latest.status === "SCHEDULED" ? latest.opens_at : null} />
+            {publishOpen && <PublishDialog open onOpenChange={setPublishOpen} survey={latest} settings={s} schema={schema} flush={flush}
+                onOpenSettings={() => { setPublishOpen(false); setSettingsOpen(true); }} />}
             <ShareDialog open={shareOpen} onOpenChange={setShareOpen} token={latest.public_token} />
             <ImportDialog open={importOpen} onOpenChange={setImportOpen} currentId={sid} onImport={(qs) => paste(pasteable(qs))} />
             {warn?.kind === "needs" && (
                 <NeedsAckDialog items={warn.items} doc={doc} server={latest} mobile={mobile}
                     onSave={(d, acks) => { takeDoc(d); setWarn(null); void doSave(d, acks); }}
-                    onCancel={(d) => { takeDoc(d); setWarn(null); setSaveState("saved"); toast("바꾸기 전으로 되돌렸어요"); }} />
+                    onCancel={(d, acks) => {
+                        takeDoc(d);
+                        setWarn(null);
+                        if (acks.length) void doSave(d, acks);
+                        else setSaveState("saved");
+                        toast("바꾸기 전으로 되돌렸어요");
+                    }} />
             )}
             {warn?.kind === "blocked" && (
                 <BlockedDialog items={warn.items} doc={doc} server={latest} mobile={mobile}
@@ -699,6 +718,15 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
                         takeDoc(d);
                         if (rest.length) setWarn({ kind: "blocked", items: rest });
                         else { setWarn(null); setSaveState("saved"); }
+                    }}
+                    onDuplicate={(d) => {
+                        takeDoc(d);
+                        setWarn(null);
+                        setSaveState("saved");
+                        void duplicate.mutateAsync({ copy_from: sid }).then((c) => {
+                            toast.success("설문을 복제했어요", { description: "복제한 설문에서 명단·회차를 바꿔요. 원래 설문은 그대로예요." });
+                            nav(`/surveys/${c.id}/edit`);
+                        }).catch(() => { /* 훅이 토스트 */ });
                     }} />
             )}
             <AlertDialog open={conflictOpen} onOpenChange={setConflictOpen}>

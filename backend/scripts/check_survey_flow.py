@@ -214,6 +214,22 @@ async def block_manage_http(db, cohort_id):
         print("  OK  저장 version+1, 옛 base_version → 409")
         ver = d["schema_version"] + 1
 
+        # 마감이 지났거나 시작보다 앞이면 시작·예약 못 함
+        sett["closes_at"] = "2000-01-01T09:00:00"
+        assert put(ver, schema).status_code == 200
+        ver += 1
+        r = httpx.post(f"{api}/{survey_id}/open", headers=h, json={"push": False})
+        assert r.status_code == 400 and "마감 시각이 이미 지났어요" in r.text, r.text
+        sett["closes_at"] = "2099-01-01T09:00:00"
+        assert put(ver, schema).status_code == 200
+        ver += 1
+        r = httpx.post(f"{api}/{survey_id}/schedule", headers=h, json={"opens_at": "2099-06-01T09:00:00", "push": False})
+        assert r.status_code == 400 and "마감이 시작보다 앞이에요" in r.text, r.text
+        sett["closes_at"] = None
+        assert put(ver, schema).status_code == 200
+        ver += 1
+        print("  OK  지난 마감 open 400, 시작보다 앞선 마감 schedule 400")
+
         r = httpx.post(f"{api}/{survey_id}/open", headers=h, json={"push": False})
         assert r.status_code == 200, r.text
         o = r.json()
@@ -248,6 +264,19 @@ async def block_manage_http(db, cohort_id):
         r = put(ver, schema, [{"kind": "question_removed", "ref": qid}])
         assert r.status_code == 200 and r.json()["schema"]["pages"][0]["questions"][-1]["hidden"] is True, r.text
         print("  OK  응답 있을 때 needs_ack(affected=1) -> ack 로 hidden 보존")
+
+        # 멈춘 뒤 마감이 지났으면 새 마감 없이 다시 받기 못 함
+        ver += 1  # 위 ack 저장
+        assert httpx.post(f"{api}/{survey_id}/pause", headers=h).status_code == 200
+        sett["closes_at"] = "2000-01-01T09:00:00"
+        r = put(ver, schema, [{"kind": "closes_earlier", "ref": "closes_at"}])
+        assert r.status_code == 200, r.text
+        ver += 1
+        r = httpx.post(f"{api}/{survey_id}/reopen", headers=h, json={})
+        assert r.status_code == 400 and "마감 시각이 이미 지났어요" in r.text, r.text
+        r = httpx.post(f"{api}/{survey_id}/reopen", headers=h, json={"closes_at": "2099-01-02T09:00:00"})
+        assert r.status_code == 200 and r.json()["status"] == "OPEN", r.text
+        print("  OK  지난 마감 reopen 400, 새 마감 주면 200")
 
         assert httpx.delete(f"{api}/{survey_id}", headers=h).status_code == 204
         assert put(ver, schema).status_code == 409  # 휴지통 설문은 저장 불가

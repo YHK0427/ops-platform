@@ -34,11 +34,11 @@ function PagesMenu({ pages, onPick, children }: { pages: SelectionActions["pages
 }
 
 /** 컴퓨터 — 위쪽에 뜨는 막대 [복사 · 잘라내기 · 복제 · 다른 페이지로 · 삭제] */
-export function SelectionBar(a: SelectionActions) {
+export function SelectionBar({ top = 76, ...a }: SelectionActions & { top?: number }) {
     const b = "flex h-10 items-center gap-1.5 rounded-lg px-3 text-sm font-medium hover:bg-white/10 disabled:opacity-40";
     return (
-        <div role="toolbar" aria-label="선택한 질문"
-            className="fixed left-1/2 top-[76px] z-30 flex -translate-x-1/2 items-center gap-0.5 rounded-xl bg-[var(--color-text-primary)] px-2 py-1.5 text-white shadow-xl">
+        <div role="toolbar" aria-label="선택한 질문" style={{ top }}
+            className="fixed left-1/2 z-30 flex -translate-x-1/2 items-center gap-0.5 rounded-xl bg-[var(--color-text-primary)] px-2 py-1.5 text-white shadow-xl">
             <span className="px-2 text-sm font-bold tabular-nums">{a.count}개 선택됨</span>
             <span aria-hidden className="mx-1 h-5 w-px bg-white/20" />
             <button type="button" className={b} onClick={a.onCopy} title="Ctrl+C"><Copy className="h-4 w-4" aria-hidden />복사</button>

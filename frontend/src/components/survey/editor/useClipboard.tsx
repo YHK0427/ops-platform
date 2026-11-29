@@ -1,14 +1,14 @@
 import { useCallback, useSyncExternalStore } from "react";
-import type { SurveyQuestion } from "@/types/survey";
+import type { PeopleConfig, SurveyQuestion } from "@/types/survey";
 import { cloneQuestion } from "./useEditorState";
 
 const KEY = "survey_clipboard";
 const EVT = "survey-clipboard";
 
-function load(): SurveyQuestion[] | null {
+function load(): { questions: SurveyQuestion[]; from?: number } | null {
     try {
         const v = JSON.parse(localStorage.getItem(KEY) ?? "null");
-        return Array.isArray(v?.questions) && v.questions.length ? v.questions : null;
+        return Array.isArray(v?.questions) && v.questions.length ? v : null;
     } catch {
         return null;
     }
@@ -21,12 +21,20 @@ const subscribe = (cb: () => void) => {
     return () => { window.removeEventListener("storage", cb); window.removeEventListener(EVT, cb); };
 };
 
-/** 붙여넣을 모양 — ID 전부 새로, 지운 선택지·숨김·페이지 이동은 뺀다 (다른 설문의 페이지를 가리킬 수 있어서) */
-export function pasteable(qs: SurveyQuestion[]): SurveyQuestion[] {
-    return qs.map((q) => {
+/**
+ * 붙여넣을 모양 — ID 전부 새로, 지운 선택지·숨김·페이지 이동·이름 칸은 뺀다 (다른 설문의 페이지를 가리킬 수 있어서).
+ * foreign(다른 설문에서 온 것)이면 사람 명단의 고른 사람·뺀 사람·같은 팀 회차도 비운다 — 그 설문에만 맞는 값이라서.
+ */
+export function pasteable(qs: SurveyQuestion[], foreign = true): SurveyQuestion[] {
+    return qs.filter((q) => q.type !== "name").map((q) => {
         const c = cloneQuestion(q);
         delete c.hidden;
         if (c.config.options) c.config.options = c.config.options.filter((o) => !o.deleted).map((o) => ({ ...o, goto: null }));
+        if (foreign) {
+            const strip = (p: PeopleConfig) => ({ ...p, pick_ids: [], exclude_ids: [], session_id: p.source === "SAME_TEAM" ? null : p.session_id });
+            if (c.type === "people") c.config = { ...c.config, ...strip(c.config as PeopleConfig) };
+            if (c.config.people_source) c.config.people_source = strip(c.config.people_source);
+        }
         return c;
     });
 }
@@ -37,15 +45,17 @@ export function pasteable(qs: SurveyQuestion[]): SurveyQuestion[] {
  */
 export function useClipboard() {
     const snap = useSyncExternalStore(subscribe, raw);
-    const copy = useCallback((questions: SurveyQuestion[]) => {
+    const copy = useCallback((questions: SurveyQuestion[], from?: number) => {
         try {
-            localStorage.setItem(KEY, JSON.stringify({ questions, at: Date.now() }));
+            localStorage.setItem(KEY, JSON.stringify({ questions, from, at: Date.now() }));
         } catch { /* 저장소 막힘 — 붙여넣기만 안 된다 */ }
         window.dispatchEvent(new Event(EVT));
     }, []);
-    const read = useCallback((): SurveyQuestion[] | null => {
-        const qs = load();
-        return qs ? pasteable(qs) : null;
+    /** intoId = 붙여넣을 설문 — 다른 설문에서 복사한 거면 그 설문 전용 값을 비운다 */
+    const read = useCallback((intoId?: number): SurveyQuestion[] | null => {
+        const v = load();
+        const qs = v ? pasteable(v.questions, v.from !== intoId) : [];
+        return qs.length ? qs : null;
     }, []);
     const clear = useCallback(() => {
         try { localStorage.removeItem(KEY); } catch { /* 무시 */ }

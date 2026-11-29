@@ -370,6 +370,8 @@ async def open_(sid: int, request: Request, body: OpenIn = Body(default_factory=
                 _=Depends(require_staff)):
     s = await _get(db, cohort_id, sid, for_update=True)
     _need_status(s, "DRAFT", "SCHEDULED")
+    if s.closes_at and _aware(s.closes_at) <= _now():
+        raise HTTPException(400, "마감 시각이 이미 지났어요")
     try:
         warnings = await open_survey(db, s, push=body.push, arq_pool=getattr(request.app.state, "arq_pool", None))
     except SurveyOpenError as e:
@@ -387,6 +389,8 @@ async def schedule(sid: int, body: ScheduleIn, db: AsyncSession = Depends(get_db
     at = _aware(body.opens_at)
     if at <= _now():
         raise HTTPException(400, "시작 시각은 지금보다 뒤여야 해요")
+    if s.closes_at and _aware(s.closes_at) <= at:
+        raise HTTPException(400, "마감이 시작보다 앞이에요")
     s.status, s.opens_at, s.push_on_open = "SCHEDULED", at, body.push
     await db.commit()
     await db.refresh(s)
@@ -435,6 +439,8 @@ async def reopen(sid: int, body: ReopenIn = Body(default_factory=ReopenIn), db: 
         if _aware(body.closes_at) <= _now():
             raise HTTPException(400, "마감 시각은 지금보다 뒤여야 해요")
         s.closes_at = _aware(body.closes_at)
+    elif s.closes_at and _aware(s.closes_at) <= _now():
+        raise HTTPException(400, "마감 시각이 이미 지났어요")
     s.status, s.closed_at = "OPEN", None
     paid = (await db.execute(select(SurveyReward.id).where(
         SurveyReward.survey_id == sid, SurveyReward.cancelled_at.is_(None)).limit(1))).first()
