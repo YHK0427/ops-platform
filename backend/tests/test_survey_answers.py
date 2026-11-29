@@ -78,3 +78,36 @@ def test_rank_scores_tiebreak_by_first():
     assert r["a"]["score"] == 3 and r["a"]["first"] == 1
     r = rank_scores([["a", "b"], ["b", "a"]], 2)
     assert r["a"]["score"] == r["b"]["score"] == 3 and r["a"]["first"] == r["b"]["first"] == 1
+
+
+def test_non_dict_inputs_are_invalid_not_crash():
+    s = S([Q("q_go", "single", False, options=[{"id": "o_a"}]), Q("q_g", "grid", False, rows=["r1"], cols=["c1"])])
+    for bad in ([1], "x"):
+        with pytest.raises(AnswerError) as e:
+            clean_answers(s, bad, CTX, {})
+        assert "_" in e.value.invalid
+    for a in ({"q_go": "x"}, {"q_go": [1]}, {"q_go": {"option": []}}, {"q_g": {"rows": ["r1"]}}, {"q_g": {"rows": {"r1": [[1]]}}}):
+        with pytest.raises(AnswerError) as e:
+            clean_answers(s, a, CTX, {})
+        assert e.value.invalid
+
+
+def test_staff_exclude_self_uses_user_id():
+    s = S([Q("q_p", "people", True, source="STAFF", exclude_self=True)])
+    staff = RespondentCtx(kind="user", member_id=None, user_id=7, team_id=None)
+    with pytest.raises(AnswerError) as e:
+        clean_answers(s, {"q_p": {"ids": [7]}}, staff, {"q_p": [7, 8]})
+    assert "q_p" in e.value.invalid
+    member = RespondentCtx(kind="member", member_id=7, user_id=None, team_id=None)
+    assert clean_answers(s, {"q_p": {"ids": [7]}}, member, {"q_p": [7, 8]}) == {"q_p": {"ids": [7]}}
+
+
+def test_null_required_is_missing_and_number_nan():
+    s = S([Q("q_x", "short", True), Q("q_n", "short", False, validate={"kind": "number"})])
+    with pytest.raises(AnswerError) as e:
+        clean_answers(s, {"q_x": None}, CTX, {})
+    assert e.value.missing == ["q_x"] and not e.value.invalid
+    for t in ("nan", "inf"):
+        with pytest.raises(AnswerError) as e:
+            clean_answers(s, {"q_x": {"text": "a"}, "q_n": {"text": t}}, CTX, {})
+        assert "q_n" in e.value.invalid

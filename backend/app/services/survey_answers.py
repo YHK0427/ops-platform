@@ -1,4 +1,5 @@
 """설문 응답 검증·정리 (순수 함수, DB 없음)."""
+import math
 import re
 from dataclasses import dataclass
 from datetime import date
@@ -35,6 +36,12 @@ def _is_int(v):
     return isinstance(v, int) and not isinstance(v, bool)
 
 
+def _range(lo, hi):
+    if lo is not None and hi is not None:
+        return f"{lo}~{hi}"
+    return f"{lo} 이상" if lo is not None else f"{hi} 이하"
+
+
 def _text(v, cfg):
     t = v.get("text")
     if not isinstance(t, str):
@@ -53,10 +60,12 @@ def _text(v, cfg):
             n = float(t)
         except ValueError:
             raise ValueError("숫자를 입력해주세요.")
+        if not math.isfinite(n):
+            raise ValueError("숫자를 입력해주세요.")
         if (lo is not None and n < lo) or (hi is not None and n > hi):
-            raise ValueError(f"{lo}~{hi} 범위의 숫자를 입력해주세요.")
+            raise ValueError(f"{_range(lo, hi)} 범위의 숫자를 입력해주세요.")
     elif (lo is not None and len(t) < lo) or (hi is not None and len(t) > hi):
-        raise ValueError(f"{lo or 0}~{hi or '제한 없음'}자로 입력해주세요.")
+        raise ValueError(f"{_range(lo, hi)}자로 입력해주세요.")
     if val.get("pattern") and not re.search(val["pattern"], t):
         raise ValueError("입력 형식이 올바르지 않습니다.")
     return {"text": t}
@@ -67,7 +76,8 @@ def _people_ids(ids, cfg, cands, ctx):
         raise ValueError("선택 값이 올바르지 않습니다.")
     if len(set(ids)) != len(ids):
         raise ValueError("중복 선택할 수 없습니다.")
-    if cfg.get("exclude_self") and ctx.member_id in ids:
+    me = ctx.user_id if cfg.get("source") == "STAFF" else ctx.member_id  # STAFF 후보는 user id
+    if cfg.get("exclude_self") and me is not None and me in ids:
         raise ValueError("본인은 선택할 수 없습니다.")
     if any(i not in cands for i in ids):
         raise ValueError("선택할 수 없는 대상이 포함되어 있습니다.")
@@ -186,17 +196,24 @@ def _clean_one(q, v, ctx, cands):
 
 def clean_answers(schema, answers, ctx, candidates):
     """지나간 페이지의 숨기지 않은 질문만 남긴 정리된 답. 오류는 AnswerError."""
-    answers = answers or {}
-    path = set(walk_path(schema, answers))
+    if answers is None:
+        answers = {}
+    if not isinstance(answers, dict):
+        raise AnswerError(invalid={"_": "응답 형식이 올바르지 않습니다."})
+    path = set(walk_path(schema, {k: (v if isinstance(v, dict) else {}) for k, v in answers.items()}))
     out, missing, invalid = {}, [], {}
     for page, q in iter_questions(schema):
         if page["id"] not in path or q.get("hidden") or q.get("type") == "info":
             continue
         qid = q["id"]
         try:
-            v = _clean_one(q, answers[qid], ctx, candidates.get(qid) or []) if qid in answers else None
+            raw = answers.get(qid)
+            v = None if raw is None else _clean_one(q, raw, ctx, candidates.get(qid) or [])
         except ValueError as e:
             invalid[qid] = str(e)
+            continue
+        except (TypeError, AttributeError, KeyError):
+            invalid[qid] = "답변 형식이 올바르지 않습니다."
             continue
         if v is None:
             if q.get("required"):
