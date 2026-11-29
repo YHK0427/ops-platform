@@ -146,6 +146,8 @@ export interface Survey extends SurveySettings {
     snapshot?: unknown;
     deleted_at?: string | null;
     guest_uploads_blocked?: boolean;
+    /** 저장 응답에만 — "다시 골라주세요" 알림을 보낸 기기 수 */
+    notified?: number;
     response_count?: number;
     editors?: string[];
 }
@@ -171,6 +173,8 @@ export interface SurveySaveBody {
     schema: SurveySchema;
     settings: SurveySettings;
     acks: { kind: string; ref: string }[];
+    /** 저장 뒤 "다시 골라주세요" 알림 — 선택지 ref ("qid/oid") */
+    notify_reselect?: string[];
 }
 
 export interface NeedsAck { kind: string; ref: string; detail: string; affected: number }

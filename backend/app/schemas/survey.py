@@ -32,6 +32,7 @@ class SurveySave(BaseModel):
     schema_: dict = Field(alias="schema")
     settings: SurveySettings
     acks: list[dict] = []
+    notify_reselect: list[str] = []  # "qid/oid" — 저장 뒤 그 선택지를 고른 사람에게 "다시 골라주세요" 알림
 
     model_config = ConfigDict(populate_by_name=True)
 

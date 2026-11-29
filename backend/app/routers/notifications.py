@@ -290,11 +290,12 @@ async def _attach_survey(db: AsyncSession, anns: list, ctx: RespondentCtx) -> No
             a.survey = None
             continue
         qs = [q for _, q in iter_questions(respondent_view(s.schema)) if q.get("type") != "info"]
+        target = can_answer(s, ctx)  # 보이는 상태(OPEN·PAUSED·CLOSED)·삭제 안 됨·대상 — 아니면 질문 내용은 안 보낸다
         a.survey = {
             "id": s.id, "title": s.title, "status": s.status, "closes_at": s.closes_at,
             "deleted": s.deleted_at is not None, "question_count": len(qs),
-            "single_question": qs[0] if len(qs) == 1 else None,
-            "is_target": can_answer(s, ctx),
+            "single_question": qs[0] if len(qs) == 1 and target else None,
+            "is_target": target,
         }
 
 

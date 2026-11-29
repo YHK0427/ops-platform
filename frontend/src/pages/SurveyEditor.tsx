@@ -120,7 +120,7 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
         onBlocked: (items) => { setSaveState("held"); setWarn({ kind: "blocked", items }); },
     });
     /** d 를 저장 — 이미 저장 중이면 그게 끝나길 기다렸다가. 성공하면 true */
-    const doSave = useCallback(async (d: EditorDoc, acks: { kind: string; ref: string }[] = []): Promise<boolean> => {
+    const doSave = useCallback(async (d: EditorDoc, acks: { kind: string; ref: string }[] = [], notify: string[] = []): Promise<boolean> => {
         while (inFlight.current) await inFlight.current;
         if (d === savedRef.current) return true;
         const run = (async () => {
@@ -128,9 +128,14 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
             try {
                 const s = await save.mutateAsync({
                     base_version: version.current, title: d.title, description: d.description, schema: d.schema, settings: d.settings, acks,
+                    ...(notify.length ? { notify_reselect: notify } : {}),
                 });
                 version.current = s.schema_version;
                 failed.current = null;
+                if (notify.length) {
+                    if (s.notified) toast.success("고른 사람들에게 \"다시 골라주세요\" 알림을 보냈어요");
+                    else toast("알림을 받을 수 있는 기기가 없어 알림은 못 보냈어요");
+                }
                 if (acks.length && docRef.current === d && s.schema) {
                     // 확인하고 지운 질문·선택지는 서버가 숨김으로 남긴다 — 그 사이 안 고쳤으면 바로 그 모습으로
                     const nd = { ...d, schema: s.schema };
@@ -523,7 +528,7 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
                     )}
                     <div className="ml-auto shrink-0">
                         <StatusActions survey={latest} mobile={mobile} onPublish={() => setPublishOpen(true)} onShare={() => setShareOpen(true)}
-                            onNeedLaterClose={() => setSettingsOpen(true)} />
+                            onClosesAtChange={(v) => dispatch({ type: "settings", patch: { closes_at: v } })} />
                     </div>
                 </div>
                 {responses > 0 && (
@@ -703,7 +708,10 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
             <ImportDialog open={importOpen} onOpenChange={setImportOpen} currentId={sid} onImport={(qs) => paste(pasteable(qs))} />
             {warn?.kind === "needs" && (
                 <NeedsAckDialog items={warn.items} doc={doc} server={latest} mobile={mobile}
-                    onSave={(d, acks) => { takeDoc(d); setWarn(null); void doSave(d, acks); }}
+                    onSave={(d, acks, notify) => {
+                        takeDoc(d); setWarn(null);
+                        void doSave(d, acks, notify);
+                    }}
                     onCancel={(d, acks) => {
                         takeDoc(d);
                         setWarn(null);

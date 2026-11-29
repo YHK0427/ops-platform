@@ -108,19 +108,45 @@ def _conflict(content, code):
     return JSONResponse(content, status_code=code)
 
 
+def _picked(answers, ref) -> bool:
+    """ref "qid" = 그 질문에 답함, "qid/oid" = 그 선택지를 고름."""
+    qid, _, oid = ref.partition("/")
+    v = (answers or {}).get(qid)
+    if v in (None, "", [], {}):
+        return False
+    return not oid or oid in json.dumps(v, ensure_ascii=False)
+
+
 async def _affected(db, sid, change, total) -> int:
     if change.kind in ("question_removed", "made_required", "count_reduced", "option_removed"):
-        qid, _, oid = change.ref.partition("/")
         rows = (await db.execute(select(SurveyResponse.answers).where(SurveyResponse.survey_id == sid))).scalars().all()
-        n = 0
-        for a in rows:
-            v = (a or {}).get(qid)
-            if v in (None, "", [], {}):
-                continue
-            if not oid or oid in json.dumps(v, ensure_ascii=False):
-                n += 1
-        return n
+        return sum(_picked(a, change.ref) for a in rows)
     return total
+
+
+async def push_reselect(db, s: Survey, refs: list[str], arq_pool) -> int:
+    """선택지를 지우거나 바꾼 뒤 — 그걸 고른 사람에게 "다시 골라주세요". 보낸 구독 수.
+    실명은 응답 행에서, 익명은 대상 쪽에서 anon_key 를 계산해 맞춘다 (_nonrespondents 와 같은 방식). 완전 익명은 못 찾는다."""
+    if not refs or arq_pool is None or s.anonymity == "ANON_STRICT" or not s.allow_edit:
+        return 0
+    rows = [r for r in await _responses(db, s.id) if any(_picked(r.answers, ref) for ref in refs)]
+    if s.anonymity == "NAMED":
+        mids = {r.member_id for r in rows if r.member_id}
+        uids = {r.user_id for r in rows if r.user_id}
+    else:
+        keys = {r.anon_key for r in rows if r.anon_key}
+        aud = (s.snapshot or {}).get("audience") or {}
+        mids = {m for m in aud.get("member_ids") or [] if anon_key(s.id, "MEMBER", m) in keys}
+        uids = {u for u in aud.get("user_ids") or [] if anon_key(s.id, "USER", u) in keys}
+    conds = ([PushSubscription.member_id.in_(mids)] if mids else []) + ([PushSubscription.user_id.in_(uids)] if uids else [])
+    if not conds:
+        return 0
+    ids = list((await db.execute(select(PushSubscription.id).where(or_(*conds)))).scalars().all())
+    if ids:
+        await arq_pool.enqueue_job("task_send_push", payload={
+            "title": f"설문 선택지가 바뀌었어요 — {s.title}", "body": "다시 확인해 주세요",
+            "url": f"/member/surveys/{s.id}", "tag": f"survey-{s.id}-reselect"}, subscription_ids=ids)
+    return len(ids)
 
 
 # ── open (cron 도 부른다) ─────────────────────────────────────────────────────
@@ -304,7 +330,7 @@ async def get_survey(sid: int, request: Request, db: AsyncSession = Depends(get_
 
 
 @router.put("/{sid}")
-async def save_survey(sid: int, body: SurveySave, db: AsyncSession = Depends(get_db),
+async def save_survey(sid: int, body: SurveySave, request: Request, db: AsyncSession = Depends(get_db),
                       cohort_id: int = Depends(get_current_cohort_id), _=Depends(require_staff)):
     s = await _get(db, cohort_id, sid, for_update=True)
     if body.base_version != s.schema_version:
@@ -341,7 +367,13 @@ async def save_survey(sid: int, body: SurveySave, db: AsyncSession = Depends(get
     s.schema_version = s.schema_version + 1
     await db.commit()
     await db.refresh(s)
-    return _out(s)
+    out = _out(s)
+    if total and body.notify_reselect:
+        try:
+            out["notified"] = await push_reselect(db, s, body.notify_reselect, getattr(request.app.state, "arq_pool", None))
+        except Exception:  # 알림 실패가 저장을 되돌리면 안 된다
+            out["notified"] = 0
+    return out
 
 
 @router.post("/{sid}/heartbeat", status_code=204)
@@ -439,6 +471,8 @@ async def reopen(sid: int, body: ReopenIn = Body(default_factory=ReopenIn), db: 
         if _aware(body.closes_at) <= _now():
             raise HTTPException(400, "마감 시각은 지금보다 뒤여야 해요")
         s.closes_at = _aware(body.closes_at)
+    elif "closes_at" in body.model_fields_set:  # null 을 보냄 = 마감 없이
+        s.closes_at = None
     elif s.closes_at and _aware(s.closes_at) <= _now():
         raise HTTPException(400, "마감 시각이 이미 지났어요")
     s.status, s.closed_at = "OPEN", None

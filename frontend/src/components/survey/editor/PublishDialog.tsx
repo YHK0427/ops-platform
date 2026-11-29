@@ -20,6 +20,8 @@ export const fmtWhen = (iso: string) => {
     const d = new Date(iso);
     return `${d.getMonth() + 1}/${d.getDate()}(${DOW[d.getDay()]}) ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
+/** datetime-local 값 (내 시간대) */
+const localInput = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 export const surveyLink = (token: string | null) => (token ? `${location.origin}/f/${token}` : "");
 
 /** 링크 복사 + QR — 시작 창과 "링크·QR" 창이 같이 쓴다 */
@@ -185,12 +187,13 @@ const CONFIRM = {
 };
 
 /** 머리 오른쪽 상태 버튼 — 작성 중: 시작 / 예약됨: 예약 취소 / 받는 중: 잠시 멈추기·지금 마감 / 멈춤: 다시 받기 */
-export function StatusActions({ survey, mobile, onPublish, onShare, onNeedLaterClose }: {
+export function StatusActions({ survey, mobile, onPublish, onShare, onClosesAtChange }: {
     survey: Survey; mobile: boolean; onPublish: () => void; onShare: () => void;
-    /** 마감 시각이 지나 다시 받을 수 없을 때 — 설정 열기 */
-    onNeedLaterClose: () => void;
+    /** 다시 받기에서 마감을 새로 정했을 때 — 편집 중 문서에도 반영 (안 그러면 다음 자동 저장이 옛 마감으로 되돌린다) */
+    onClosesAtChange: (v: string | null) => void;
 }) {
     const [ask, setAsk] = useState<Confirm>(null);
+    const [newClose, setNewClose] = useState<{ at: string; none: boolean } | null>(null);
     const [menu, setMenu] = useState(false);
     const pause = useSurveyAction(survey.id, "pause");
     const close = useSurveyAction(survey.id, "close");
@@ -205,13 +208,57 @@ export function StatusActions({ survey, mobile, onPublish, onShare, onNeedLaterC
             toast.success(c === "pause" ? "응답을 잠시 멈췄어요" : "마감했어요");
         } catch { /* 훅이 토스트 */ }
     };
-    const resume = async () => {
-        if (survey.closes_at && new Date(survey.closes_at) <= new Date()) {
-            toast.error("마감 시각이 지났어요", { description: "설정에서 마감을 늦춘 뒤 다시 받아주세요" });
-            return onNeedLaterClose();
+    const resume = async (body?: { closes_at: string | null }) => {
+        if (!body && survey.closes_at && new Date(survey.closes_at) <= new Date()) {
+            // 마감이 지났으면 새 마감부터 — 기본은 지금부터 하루 뒤 정각
+            const d = new Date(Date.now() + 86_400_000); d.setMinutes(0, 0, 0);
+            return setNewClose({ at: localInput(d), none: false });
         }
-        try { await reopen.mutateAsync(undefined); toast.success("다시 응답을 받아요"); } catch { /* 훅이 토스트 */ }
+        try {
+            const r = await reopen.mutateAsync(body);
+            if (body) { onClosesAtChange(r?.closes_at ?? null); setNewClose(null); }
+            const w: string[] = r?.warnings ?? [];
+            toast.success("다시 응답을 받아요", { description: w.length ? w.join(" · ") : undefined });
+        } catch { /* 훅이 토스트 */ }
     };
+    const closeDialog = newClose && (
+        <AlertDialog open onOpenChange={(v) => !v && !reopen.isPending && setNewClose(null)}>
+            <AlertDialogContent className="max-w-sm">
+                <AlertDialogHeader>
+                    <AlertDialogTitle>마감 시각이 지났어요</AlertDialogTitle>
+                    <AlertDialogDescription>새 마감을 정하면 다시 응답을 받아요.</AlertDialogDescription>
+                </AlertDialogHeader>
+                <div role="radiogroup" aria-label="새 마감" className="flex flex-col gap-2">
+                    <label className={cn("flex min-h-[48px] cursor-pointer flex-wrap items-center gap-2 rounded-xl border px-3 py-1.5 text-sm",
+                        !newClose.none ? "border-[1.5px] border-[var(--color-accent-hover)] bg-rose-50 font-bold" : "border-[var(--color-border)]")}>
+                        <input type="radio" name="reopen-close" checked={!newClose.none} onChange={() => setNewClose({ ...newClose, none: false })}
+                            className="h-[18px] w-[18px] accent-[var(--color-accent-hover)]" />
+                        새 마감
+                        <input type="datetime-local" aria-label="새 마감 시각" value={newClose.at}
+                            onFocus={() => setNewClose({ ...newClose, none: false })} onChange={(e) => setNewClose({ at: e.target.value, none: false })}
+                            className="h-9 min-w-0 flex-1 rounded-lg border border-[var(--color-border)] bg-white px-1.5 text-base font-normal sm:text-[13px]" />
+                    </label>
+                    <label className={cn("flex min-h-[48px] cursor-pointer items-center gap-2 rounded-xl border px-3 text-sm",
+                        newClose.none ? "border-[1.5px] border-[var(--color-accent-hover)] bg-rose-50 font-bold" : "border-[var(--color-border)]")}>
+                        <input type="radio" name="reopen-close" checked={newClose.none} onChange={() => setNewClose({ ...newClose, none: true })}
+                            className="h-[18px] w-[18px] accent-[var(--color-accent-hover)]" />
+                        마감 없이
+                    </label>
+                </div>
+                <AlertDialogFooter>
+                    <AlertDialogCancel className="h-11" disabled={reopen.isPending}>취소</AlertDialogCancel>
+                    <button type="button" disabled={reopen.isPending || (!newClose.none && !newClose.at)}
+                        onClick={() => {
+                            if (!newClose.none && new Date(newClose.at) <= new Date()) return void toast.error("마감 시각은 지금보다 뒤여야 해요");
+                            void resume({ closes_at: newClose.none ? null : new Date(newClose.at).toISOString() });
+                        }}
+                        className="flex h-11 items-center justify-center gap-2 rounded-md bg-[var(--color-text-primary)] px-4 text-sm font-bold text-white disabled:opacity-50">
+                        {reopen.isPending && <Loader2 className="h-4 w-4 animate-spin" />}다시 받기
+                    </button>
+                </AlertDialogFooter>
+            </AlertDialogContent>
+        </AlertDialog>
+    );
     const dialog = ask && (
         <AlertDialog open onOpenChange={(v) => !v && setAsk(null)}>
             <AlertDialogContent className="max-w-sm">
@@ -282,6 +329,7 @@ export function StatusActions({ survey, mobile, onPublish, onShare, onNeedLaterC
                     <button type="button" className={cn(btn, "border-transparent bg-[var(--color-text-primary)] text-white hover:bg-black")} disabled={busy} onClick={() => void resume()}>
                         다시 받기
                     </button>
+                    {closeDialog}
                 </div>
             );
         default:

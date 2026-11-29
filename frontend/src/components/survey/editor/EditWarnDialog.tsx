@@ -160,13 +160,18 @@ const radioCls = (on: boolean) => cn("flex cursor-pointer items-start gap-2.5 ro
  */
 export function NeedsAckDialog({ items, doc, server, mobile, onSave, onCancel }: {
     items: NeedsAck[]; doc: EditorDoc; server: Survey; mobile: boolean;
-    onSave: (d: EditorDoc, acks: { kind: string; ref: string }[]) => void;
+    /** notify = "다시 골라주세요" 알림 보낼 선택지 ref ("qid/oid") */
+    onSave: (d: EditorDoc, acks: { kind: string; ref: string }[], notify: string[]) => void;
     /** acks = 되돌릴 수 없어 그대로 둘 것 (보통 비어 있음) */
     onCancel: (d: EditorDoc, acks: { kind: string; ref: string }[]) => void;
 }) {
     const [pick, setPick] = useState<Record<string, "yes" | "no">>({});
     const [names, setNames] = useState<Record<string, string>>({});
+    const [notify, setNotify] = useState<Record<string, boolean>>({});
     const key = (n: NeedsAck) => `${n.kind}:${n.ref}`;
+    // 고른 사람을 서버가 찾을 수 있고(완전 익명 아님) 다시 고칠 수 있을 때만
+    const canNotify = (n: NeedsAck) => n.kind === "option_removed" && n.affected > 0
+        && server.anonymity !== "ANON_STRICT" && doc.settings.allow_edit;
     // 사람 고르기 질문이 있으면 "링크 있는 누구나"로 되돌릴 수 없다 (되돌려도 바로 다시 바뀐다)
     const noRevert = (n: NeedsAck) => n.kind === "audience_reduced" && server.audience === "ANYONE" && hasPeopleQuestion(doc.schema);
     const build = (all: "keep" | "pick") => {
@@ -205,6 +210,13 @@ export function NeedsAckDialog({ items, doc, server, mobile, onSave, onCancel }:
                                 </span>
                             </label>
                         ))}
+                        {canNotify(n) && (
+                            <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm">
+                                <input type="checkbox" checked={notify[k] ?? true} onChange={(e) => setNotify((x) => ({ ...x, [k]: e.target.checked }))}
+                                    className="h-[18px] w-[18px] shrink-0 accent-[var(--color-accent-hover)]" />
+                                이 {n.affected}명에게 "다시 골라주세요" 알림 보내기
+                            </label>
+                        )}
                     </div>
                 );
             })}
@@ -213,7 +225,7 @@ export function NeedsAckDialog({ items, doc, server, mobile, onSave, onCancel }:
                     className="h-11 rounded-xl border border-[var(--color-border)] bg-white px-4 text-sm hover:bg-[var(--color-hover)]">
                     취소 (바꾸기 전으로)
                 </button>
-                <button type="button" onClick={() => { const { d, acks } = build("pick"); onSave(d, acks); }}
+                <button type="button" onClick={() => { const { d, acks } = build("pick"); onSave(d, acks, items.filter((n) => canNotify(n) && (notify[key(n)] ?? true)).map((n) => n.ref)); }}
                     className="h-11 rounded-xl bg-[var(--color-text-primary)] px-[18px] text-sm font-bold text-white">
                     {allDelete ? "지우기" : "저장"}
                 </button>

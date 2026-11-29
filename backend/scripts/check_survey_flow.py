@@ -10,6 +10,7 @@
 5) 응답자 API 익명 저장: test_anon_responses_hide_identity (실 HTTP)
 6) 공개 링크: 게스트 조회·제출·수정·업로드 방어·login_required (실 HTTP, Redis 키 정리)
 8) 공지에 설문 붙이기: 기수원 상세 요약·is_target·다른 기수 400 (실 HTTP, 끝에 삭제)
+9) 선택지 바뀜 "다시 골라주세요" 알림: 고른 사람만·완전 익명 제외 (FakeRedis + 실 HTTP 저장, 끝에 삭제)
 """
 import asyncio
 import copy
@@ -858,13 +859,16 @@ async def block_announcement_http(db):
         aids.append(aid)
         g = httpx.get(f"{base}/notifications/announcements/{aid}", headers=hm).json()
         sv = g["survey"]
-        assert sv["id"] == d["id"] and sv["question_count"] == 1 and sv["single_question"]["type"] == "multi", g
+        assert sv["id"] == d["id"] and sv["question_count"] == 1, g
         assert sv["is_target"] is False and sv["status"] == "DRAFT", sv  # 응답 받기 전 = 대상 아님
+        assert sv["single_question"] is None, "작성 중 설문의 질문 내용은 안 보낸다"
         assert httpx.post(f"{mg}/{d['id']}/open", headers=hs, json={}).status_code == 200
         sv = httpx.get(f"{base}/notifications/announcements/{aid}", headers=hm).json()["survey"]
         assert sv["is_target"] is True and sv["status"] == "OPEN", sv
+        assert sv["single_question"]["type"] == "multi", sv
         st = next(a for a in httpx.get(an, headers=hs).json() if a["id"] == aid)
         assert st["survey"]["id"] == d["id"] and st["survey"]["is_target"] is False, st  # MEMBERS 설문 → 운영진 대상 아님
+        assert st["survey"]["single_question"] is None, st  # 대상 아니면 질문 내용 없음
         print("  OK  설문 붙인 공지: 기수원 상세 요약(질문 1개·OPEN 뒤 is_target), 운영진 목록 요약")
 
         r = httpx.patch(f"{an}/{aid}", headers=hs, json={**ann, "title": "__check_ann__"})
@@ -890,6 +894,78 @@ async def block_announcement_http(db):
         ids = sids + ([other.id] if other is not None and other.id else [])
         if ids:
             await db.execute(Survey.__table__.delete().where(Survey.id.in_(ids)))
+        await db.commit()
+
+
+async def block_reselect(db, cohort_id):
+    """9) 선택지 지운 뒤 "다시 골라주세요" — 고른 사람의 구독에만 (실명·익명), 완전 익명·수정 불가는 안 보냄 + 저장 HTTP 가 받는다"""
+    from app.models import PushSubscription
+    from app.routers.surveys_manage import push_reselect
+    from app.services.survey_identity import anon_key
+
+    class FakeRedis:
+        def __init__(self):
+            self.jobs = []
+
+        async def enqueue_job(self, name, **kw):
+            self.jobs.append((name, kw))
+    m1, m2, m3 = (await db.execute(select(Member.id).where(Member.is_active.is_(True))
+                                   .order_by(Member.id).limit(3))).scalars().all()
+    q = {"id": "q_pick0001", "type": "single", "title": "날짜", "description": "", "image": None, "required": True,
+         "hidden": False, "config": {"options": [{"id": "o_a0000001", "label": "A"}, {"id": "o_b0000001", "label": "B"}]}}
+    schema = {"pages": [{"id": "p_page01", "title": "", "description": "", "questions": [q]}]}
+    snap = {"audience": {"member_ids": [m1, m2, m3], "user_ids": []}}
+    svs = {a: Survey(cohort_id=cohort_id, title="__check_survey__", public_token=secrets.token_urlsafe(32), status="OPEN",
+                     schema=schema, snapshot=snap, anonymity=a) for a in ("NAMED", "ANON", "ANON_STRICT")}
+    noedit = Survey(cohort_id=cohort_id, title="__check_survey__", public_token=secrets.token_urlsafe(32), status="OPEN",
+                    schema=schema, snapshot=snap, allow_edit=False)
+    db.add_all([*svs.values(), noedit])
+    await db.flush()
+    for a, sv in [*svs.items(), ("NAMED", noedit)]:
+        for m, o in ((m1, "o_a0000001"), (m2, "o_b0000001")):
+            ident = {"member_id": m} if a == "NAMED" else {"anon_key": anon_key(sv.id, "MEMBER", m)} if a == "ANON" else {}
+            db.add(SurveyResponse(survey_id=sv.id, respondent_kind="MEMBER", answers={"q_pick0001": o}, **ident))
+    subs = [PushSubscription(member_id=m, endpoint=f"https://x/__chk_rs{m}", p256dh="a", auth="b") for m in (m1, m2, m3)]
+    db.add_all(subs)
+    await db.flush()
+    sub1 = subs[0].id
+    ids = [x.id for x in (*svs.values(), noedit)]
+    await db.commit()
+    try:
+        for a, sv in svs.items():
+            rd = FakeRedis()
+            n = await push_reselect(db, sv, ["q_pick0001/o_a0000001"], rd)
+            if a == "ANON_STRICT":
+                assert n == 0 and not rd.jobs, "완전 익명은 사람을 못 찾는다"
+                continue
+            assert len(rd.jobs) == 1 and rd.jobs[0][0] == "task_send_push", (a, rd.jobs)
+            kw = rd.jobs[0][1]
+            assert kw["subscription_ids"] == [sub1], (a, kw)  # A 고른 m1 만
+            assert kw["payload"] == {"title": "설문 선택지가 바뀌었어요 — __check_survey__", "body": "다시 확인해 주세요",
+                                     "url": f"/member/surveys/{sv.id}", "tag": f"survey-{sv.id}-reselect"}, kw
+        rd = FakeRedis()
+        assert await push_reselect(db, noedit, ["q_pick0001/o_a0000001"], rd) == 0 and not rd.jobs, "수정 불가 설문"
+        print("  OK  다시 골라주세요: 실명·익명은 고른 사람만, 완전 익명·수정 불가는 안 보냄")
+        user = (await db.execute(select(User).where(User.is_active == True, User.cohort_id == cohort_id,
+                                                    User.role.in_(("admin", "manager"))).order_by(User.id))).scalars().first()
+        hs = {"Authorization": "Bearer " + jwt.encode(
+            {"sub": user.username, "uid": user.id, "role": "manager", "cohort_id": cohort_id, "exp": int(time.time()) + 600},
+            settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)}
+        mg = "http://localhost:8000/api/v1/surveys/manage"
+        sid = svs["ANON_STRICT"].id  # 구독이 있어도 큐에 안 들어가는 쪽으로 HTTP 저장 확인
+        d = httpx.get(f"{mg}/{sid}", headers=hs).json()
+        from app.schemas.survey import SurveySettings
+        sett = {k: d[k] for k in SurveySettings.model_fields}
+        r = httpx.put(f"{mg}/{sid}", headers=hs, json={"base_version": d["schema_version"], "title": d["title"],
+                      "description": "", "schema": d["schema"], "settings": sett, "acks": [],
+                      "notify_reselect": ["q_pick0001/o_a0000001"]})
+        assert r.status_code == 200, r.text
+        print("  OK  저장 HTTP 가 notify_reselect 를 받는다")
+    finally:
+        await db.rollback()
+        await db.execute(SurveyResponse.__table__.delete().where(SurveyResponse.survey_id.in_(ids)))
+        await db.execute(Survey.__table__.delete().where(Survey.id.in_(ids)))
+        await db.execute(PushSubscription.__table__.delete().where(PushSubscription.endpoint.like("https://x/__chk_rs%")))
         await db.commit()
 
 
@@ -920,6 +996,9 @@ async def main():
             print("[8] 공지에 설문 붙이기 (HTTP)")
             await db.rollback()
             await block_announcement_http(db)
+            print("[9] 선택지 바뀜 알림")
+            await db.rollback()
+            await block_reselect(db, cohort_id)
         finally:
             await db.rollback()  # 위 블록이 만든 행은 전부 버린다
         # rollback 으로 안 지워지는 것 방지: 남은 흔적 확인
