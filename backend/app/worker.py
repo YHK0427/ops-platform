@@ -176,7 +176,7 @@ async def task_r2_pull_to_disk(ctx, session_id: int, member_id: int, r2_key: str
     파일이 크면 (>300MB) 압축 태스크를 뒤이어 큐잉."""
     import os
     from app.services import r2 as r2_svc
-    from app.services.video_compress import COMPRESS_THRESHOLD_MB
+    from app.services.video_compress import COMPRESS_THRESHOLD_MB, enqueue_compress
 
     member_name = await _get_member_name(member_id)
     logger.info(f"task_r2_pull_to_disk start session={session_id} member={member_id} key={r2_key}")
@@ -232,12 +232,7 @@ async def task_r2_pull_to_disk(ctx, session_id: int, member_id: int, r2_key: str
         if size_mb > COMPRESS_THRESHOLD_MB:
             redis = ctx.get("redis")
             if redis:
-                await redis.enqueue_job(
-                    "task_compress_video",
-                    session_id=session_id,
-                    member_id=member_id,
-                    path=save_path,
-                )
+                await enqueue_compress(redis, session_id=session_id, member_id=member_id, path=save_path)
                 logger.info(f"compress_queued session={session_id} member={member_id} size={size_mb}MB")
 
         return {"status": "complete", "size_mb": size_mb, "path": save_path}
@@ -247,8 +242,24 @@ async def task_r2_pull_to_disk(ctx, session_id: int, member_id: int, r2_key: str
 
 
 async def task_compress_video(ctx, session_id: int, member_id: int, path: str):
-    """영상 ffmpeg 압축 (in-place, CRF 23 H.264).
-    네이버 카페 업로드 전에 용량 축소. 화질은 거의 동일.
+    """압축 + 대기 표시 해제. 락 대기로 미뤄질 때만 표시를 남긴다(아직 압축 전이므로)."""
+    from app.services.video_compress import pending_key
+    result = None
+    try:
+        result = await _compress_video(ctx, session_id, member_id, path)
+        return result
+    finally:
+        redis = ctx.get("redis")
+        if redis and not (result and result.get("status") == "deferred"):
+            try:
+                await redis.delete(pending_key(path))
+            except Exception:
+                pass
+
+
+async def _compress_video(ctx, session_id: int, member_id: int, path: str):
+    """영상 ffmpeg 압축 (in-place, H.264 VAAPI QP 28 + 30fps 상한, 원본은 _originals/ 보관).
+    네이버 카페 업로드(영상 1개 1GB 제한) 전에 용량 축소.
 
     동시성: Redis 락으로 서버 전체에서 한 번에 1개만 실행.
     다른 압축이 진행 중이면 30초 후 재시도로 defer (ARQ slot 안 잡아먹음)."""

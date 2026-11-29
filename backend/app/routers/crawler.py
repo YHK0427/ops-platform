@@ -179,6 +179,11 @@ async def start_upload_videos(
     videos_raw = None
     if body.videos:
         videos_raw = [v.model_dump() for v in body.videos]
+        # 압축 중·대기 중 영상은 거부 — 화면이 3초 polling 이라 그 사이 큐잉된 압축은 화면 버튼을 통과한다
+        from app.services.video_compress import is_compressing
+        busy = [v.presenter for v in body.videos if v.local_path and await is_compressing(pool, v.local_path)]
+        if busy:
+            raise HTTPException(status_code=409, detail=f"압축이 끝나지 않은 영상이 있어요: {', '.join(busy)}. 압축이 끝난 뒤 다시 시도해주세요.")
 
     job = await pool.enqueue_job("task_upload_videos", session_id=body.session_id, videos=videos_raw)
     logger.info(f"crawler_start type=upload_videos session={body.session_id}")

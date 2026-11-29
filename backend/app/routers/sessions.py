@@ -47,6 +47,7 @@ from app.schemas.team import TeamCreateRequest, TeamGenerateRequest, TeamRespons
 from app.schemas.attendance import AttendanceResponse, GroupAssignment, GroupGenerateRequest
 from app.services.team_builder import TeamBuilder
 from app.services.group_builder import build_groups
+from app.services.video_compress import is_compressing as video_is_compressing
 
 # 출석률 분자에 넣을 상태. '결석이 아닌 것'으로 빼면 새 상태가 조용히 출석으로
 # 섞이므로(과거 지각·조퇴·사유결석이 그렇게 100%로 잡혔다) 포함할 것만 나열한다.
@@ -2115,16 +2116,11 @@ async def upload_video(
     logger.audit(f"video_uploaded session={session_id} member={member_id} file={save_name} size={size_mb}MB")
 
     # 큰 파일이면 압축 태스크 큐잉 (네이버 업로드 전 용량 축소)
-    from app.services.video_compress import COMPRESS_THRESHOLD_MB
+    from app.services.video_compress import COMPRESS_THRESHOLD_MB, enqueue_compress
     if size_mb > COMPRESS_THRESHOLD_MB:
         pool = getattr(request.app.state, "arq_pool", None)
         if pool:
-            await pool.enqueue_job(
-                "task_compress_video",
-                session_id=session_id,
-                member_id=member_id,
-                path=save_path,
-            )
+            await enqueue_compress(pool, session_id=session_id, member_id=member_id, path=save_path)
             logger.info(f"compress_queued session={session_id} member={member_id} size={size_mb}MB")
 
     return {
@@ -2323,16 +2319,11 @@ async def complete_chunk_upload(
     logger.audit(f"video_uploaded_chunked session={session_id} member={member_id} file={save_name} size={size_mb}MB chunks={total}")
 
     # 큰 파일이면 압축 태스크 큐잉 (네이버 업로드 전 용량 축소)
-    from app.services.video_compress import COMPRESS_THRESHOLD_MB
+    from app.services.video_compress import COMPRESS_THRESHOLD_MB, enqueue_compress
     if size_mb > COMPRESS_THRESHOLD_MB:
         pool = getattr(request.app.state, "arq_pool", None)
         if pool:
-            await pool.enqueue_job(
-                "task_compress_video",
-                session_id=session_id,
-                member_id=member_id,
-                path=final_path,
-            )
+            await enqueue_compress(pool, session_id=session_id, member_id=member_id, path=final_path)
             logger.info(f"compress_queued session={session_id} member={member_id} size={size_mb}MB")
 
     return {
@@ -2377,6 +2368,7 @@ async def abort_chunk_upload(
 @router.get("/{session_id}/videos")
 async def list_videos(
     session_id: int,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     _: str = Depends(get_current_user),
     cohort_id: int = Depends(get_current_cohort_id),
@@ -2411,8 +2403,8 @@ async def list_videos(
         except ValueError:
             continue
         size_mb = round(os.path.getsize(fpath) / (1024 * 1024), 1)
-        # 압축 진행 중이면 {path}.compressed.tmp 가 존재
-        is_compressing = os.path.isfile(fpath + ".compressed.tmp")
+        # 압축 진행 중(.compressed.tmp) 또는 큐 대기 중(락 대기) — 둘 다 네이버 업로드 차단 대상
+        is_compressing = await video_is_compressing(getattr(request.app.state, "arq_pool", None), fpath)
         videos.append({
             "member_id": mid,
             "member_name": name_map.get(mid, f"#{mid}"),

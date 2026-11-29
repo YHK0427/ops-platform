@@ -131,8 +131,44 @@ async def _get_naver_storage_state(db: AsyncSession) -> dict:
     return {**storage, "cookies": [{**c, "expires": -1} for c in storage.get("cookies", [])]}
 
 
-async def _upload_single(page, video_path: str, cafe_title: str) -> bool:
-    """Playwright 2단계 업로드 (모바일 웹) — 페이지 1개 재사용"""
+# 네이버 카페 모바일 편집기 설정값 (app.*.js infraConfig.video, 2026-11-29 확인).
+# 넘으면 네이버가 업로드를 받지 않는데, 예전엔 '업로드 완료!'만 5분 기다리다 시간초과로만 찍혔다.
+# 용량 상한은 압축(1GB 넘으면 재압축)과 같은 값을 쓴다.
+from app.services.video_compress import NAVER_VIDEO_MAX_BYTES  # noqa: E402
+NAVER_VIDEO_MAX_SECONDS = 3600      # 60분
+
+
+def _probe_duration(path: str) -> float | None:
+    import subprocess
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+            capture_output=True, text=True, timeout=30,
+        ).stdout.strip()
+        return float(out) if out else None
+    except Exception:
+        return None  # ffprobe 없음/실패 — 길이 검사는 건너뛴다(크기 검사는 유지)
+
+
+def naver_limit_error(size_bytes: int, duration_s: float | None) -> str | None:
+    """네이버 카페 영상 제한 초과 사유. 통과면 None."""
+    if size_bytes > NAVER_VIDEO_MAX_BYTES:
+        # 300MB 넘는 영상은 자동 압축(1GB 넘으면 한 번 더 강하게)되므로, 여기 걸리면 그래도 큰 것
+        return (f"네이버 카페 영상 용량 제한(1GB) 초과: {size_bytes / 1024 / 1024:.0f}MB — "
+                f"자동 압축 후에도 큼. 영상을 잘라서 올려주세요")
+    if duration_s is not None and duration_s > NAVER_VIDEO_MAX_SECONDS:
+        return f"네이버 카페 영상 길이 제한(60분) 초과: {duration_s / 60:.0f}분"
+    return None
+
+
+def upload_timeout_s(size_bytes: int) -> int:
+    """'업로드 완료!' 대기 시간 — 고정 5분이면 큰 파일은 와이파이 상태에 따라 시간초과.
+    MB 당 1.5초(≈0.7MB/s 최악 가정, 평소 실측 ~7MB/s), 최소 5분 · 최대 30분."""
+    return int(min(1800, max(300, size_bytes / 1024 / 1024 * 1.5)))
+
+
+async def _upload_single(page, video_path: str, cafe_title: str) -> str | None:
+    """Playwright 2단계 업로드 (모바일 웹) — 페이지 1개 재사용. 성공 None, 실패 사유 문자열."""
     url = (f"https://m.cafe.naver.com/ca-fe/web/cafes/{settings.NAVER_CAFE_ID}"
            f"/menus/{settings.NAVER_CAFE_MENU_VIDEO}/articles/write?boardType=L")
 
@@ -144,6 +180,23 @@ async def _upload_single(page, video_path: str, cafe_title: str) -> bool:
     await page.wait_for_load_state("networkidle")
     await page.locator("textarea[placeholder='제목'],.textarea_input").first.fill(cafe_title)
 
+    # 영상 업로드 중 네이버가 돌려준 오류 응답 — 화면 문구만 보면 무슨 일인지 모른 채 시간초과로 끝난다
+    net_errors: list[str] = []
+
+    # 파일을 실어 보내는 POST/PUT 만 본다 — 썸네일·로그 같은 GET 404 로 멀쩡한 업로드를 실패시키지 않게
+    def _is_upload_req(req) -> bool:
+        return req.method in ("POST", "PUT", "PATCH") and any(k in req.url for k in ("video", "upload", "vod"))
+
+    def _on_response(r):
+        if r.status >= 400 and _is_upload_req(r.request):
+            net_errors.append(f"HTTP {r.status} {r.url.split('?')[0][:120]}")
+
+    def _on_request_failed(req):
+        if _is_upload_req(req):
+            net_errors.append(f"{req.failure or '요청 실패'} {req.url.split('?')[0][:120]}")
+
+    page.on("response", _on_response)
+    page.on("requestfailed", _on_request_failed)
     try:
         async with page.expect_file_chooser() as fc_info:
             await page.locator("button[aria-label*='동영상'],button:has-text('동영상')").first.click()
@@ -151,16 +204,28 @@ async def _upload_single(page, video_path: str, cafe_title: str) -> bool:
         file_chooser = await fc_info.value
         await file_chooser.set_files(video_path)
 
-        # 업로드 완료 대기 (5분)
-        await page.get_by_text("업로드 완료!", exact=False).wait_for(state="visible", timeout=300_000)
+        # 업로드 완료 대기 — 파일 크기 비례. 네이버 오류 응답이 오면 기다리지 않고 바로 실패
+        timeout_s = upload_timeout_s(os.path.getsize(video_path))
+        done = page.get_by_text("업로드 완료!", exact=False)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_s
+        while not await done.first.is_visible():
+            if net_errors:
+                raise RuntimeError(f"네이버 업로드 오류: {net_errors[-1]}")
+            if loop.time() > deadline:
+                raise TimeoutError(f"'업로드 완료!' {timeout_s // 60}분 대기 초과")
+            await asyncio.sleep(2)
 
         # 등록 버튼 클릭 (1단계)
         await page.locator("button:has-text('등록'),button:has-text('완료'),.btn_done").first.click()
         await asyncio.sleep(3)
 
     except Exception as e:
-        logger.error(f"1단계 업로드 실패: {e}")
-        return False
+        logger.error(f"1단계 업로드 실패: {e}" + (f" | 네이버 응답: {net_errors[-3:]}" if net_errors else ""))
+        return f"업로드 실패: {e}"
+    finally:
+        page.remove_listener("response", _on_response)
+        page.remove_listener("requestfailed", _on_request_failed)
 
     await asyncio.sleep(2)
 
@@ -168,10 +233,10 @@ async def _upload_single(page, video_path: str, cafe_title: str) -> bool:
         # 최종 등록 (2단계)
         await page.locator("button:has-text('등록'),.GnbBntRight__green,.btn_register").first.click()
         await page.wait_for_url(lambda u: "/articles/write" not in u, timeout=30_000)
-        return True
+        return None
     except Exception as e:
         logger.error(f"2단계 등록 실패: {e}")
-        return False
+        return f"등록 실패: {e}"
 
 
 async def _set_progress(redis, job_id: str, progress: list) -> None:
@@ -311,14 +376,23 @@ async def upload_all_videos(
                 if not local_path or not os.path.exists(local_path):
                     raise FileNotFoundError(f"local_path 없음 또는 파일 없음: {local_path}")
 
+                # 네이버 제한(1GB·60분) 초과는 올려봐야 실패 — 재시도 없이 바로 사유를 남긴다
+                limit_err = naver_limit_error(
+                    os.path.getsize(local_path), await asyncio.to_thread(_probe_duration, local_path)
+                )
+                if limit_err:
+                    raise ValueError(limit_err)
+
                 # 업로드 시작
                 progress_list[idx]["status"] = "uploading"
                 progress_list[idx]["started_at"] = datetime.now(timezone.utc).isoformat()
                 await _set_progress(redis, job_id, progress_list)
 
                 ok = False
+                fail_reason = None
                 for attempt in range(1, MAX_UPLOAD_RETRIES + 1):
-                    ok = await _upload_single(page, local_path, cafe_title)
+                    fail_reason = await _upload_single(page, local_path, cafe_title)
+                    ok = fail_reason is None
                     if ok:
                         break
                     if attempt < MAX_UPLOAD_RETRIES:
@@ -338,7 +412,7 @@ async def upload_all_videos(
                     progress_list[idx]["status"] = "done"
                 else:
                     progress_list[idx]["status"] = "failed"
-                    progress_list[idx]["error"] = f"업로드 실패 ({MAX_UPLOAD_RETRIES}회 시도)"
+                    progress_list[idx]["error"] = f"{fail_reason} ({MAX_UPLOAD_RETRIES}회 시도)"
                 await _set_progress(redis, job_id, progress_list)
 
                 results.append({"file": raw_name, "title": cafe_title, "success": ok})
