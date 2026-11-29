@@ -47,6 +47,7 @@ class SurveyOut(SurveySettings):
     schema_version: int
     preset_key: Optional[str] = None
     public_token: Optional[str] = None
+    push_on_open: bool = True
 
     # ORM 행의 NULL 컬럼을 기본값으로 (audience_*_ids, confirm_message, description)
     @field_validator("audience_member_ids", "audience_user_ids", mode="before")

@@ -712,6 +712,7 @@ class Survey(Base):
     closed_at = Column(TIMESTAMP(timezone=True), nullable=True)
     reminded_at = Column(TIMESTAMP(timezone=True), nullable=True)
     guest_uploads_blocked = Column(Boolean, nullable=False, server_default="false")
+    push_on_open = Column(Boolean, nullable=False, server_default="true")  # 예약 열기 때 알림
     deleted_at = Column(TIMESTAMP(timezone=True), nullable=True)  # 휴지통
     created_by_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(TIMESTAMP(timezone=True), server_default=func.now())

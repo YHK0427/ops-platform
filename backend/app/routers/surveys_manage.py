@@ -46,6 +46,7 @@ class OpenIn(BaseModel):
 
 class ScheduleIn(BaseModel):
     opens_at: datetime
+    push: bool = False
 
 
 class ReopenIn(BaseModel):
@@ -386,7 +387,7 @@ async def schedule(sid: int, body: ScheduleIn, db: AsyncSession = Depends(get_db
     at = _aware(body.opens_at)
     if at <= _now():
         raise HTTPException(400, "시작 시각은 지금보다 뒤여야 해요")
-    s.status, s.opens_at = "SCHEDULED", at
+    s.status, s.opens_at, s.push_on_open = "SCHEDULED", at, body.push
     await db.commit()
     await db.refresh(s)
     return _out(s)

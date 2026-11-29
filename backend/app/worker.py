@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from arq.connections import RedisSettings
 from arq import cron, func
-from sqlalchemy import select, delete, func as sa_func, or_
+from sqlalchemy import select, delete, update, func as sa_func, or_
 
 from app.config import settings
 from app.logging_config import setup_logging
@@ -708,20 +708,25 @@ def _rm_survey_file(stored_name: str):
         pass
 
 
-async def _survey_remind(ctx, db, s, now):
+async def _survey_remind(ctx, db, sid, now):
+    """먼저 reminded_at 을 선점(커밋)한 뒤 큐에 넣는다 — 중간에 죽어도 5분마다 재발송하지 않는다."""
+    from app.models import Survey
     from app.routers.surveys_manage import _nonrespondents, _responses
-    rows = await _responses(db, s.id)
-    people = await _nonrespondents(db, s, rows)
+    claimed = (await db.execute(update(Survey).where(
+        Survey.id == sid, Survey.reminded_at.is_(None), Survey.status == "OPEN").values(reminded_at=now))).rowcount
+    await db.commit()
+    if not claimed:
+        return
+    s = await db.get(Survey, sid)
+    people = await _nonrespondents(db, s, await _responses(db, sid))
     mids = [p["id"] for p in people if p["kind"] == "MEMBER"]
     uids = [p["id"] for p in people if p["kind"] == "USER"]
     conds = ([PushSubscription.member_id.in_(mids)] if mids else []) + ([PushSubscription.user_id.in_(uids)] if uids else [])
-    if conds:
-        ids = list((await db.execute(select(PushSubscription.id).where(or_(*conds)))).scalars().all())
-        if ids:
-            await task_send_push(ctx, payload={
-                "title": f"마감 임박 — {s.title}", "body": f"{_hours_left(s.closes_at, now)}시간 남았어요",
-                "url": f"/member/surveys/{s.id}", "tag": f"survey-{s.id}"}, subscription_ids=ids)
-    s.reminded_at = now
+    ids = list((await db.execute(select(PushSubscription.id).where(or_(*conds)))).scalars().all()) if conds else []
+    if ids and ctx.get("redis") is not None:
+        await ctx["redis"].enqueue_job("task_send_push", payload={
+            "title": f"마감 임박 — {s.title}", "body": f"{_hours_left(s.closes_at, now)}시간 남았어요",
+            "url": f"/member/surveys/{sid}", "tag": f"survey-{sid}"}, subscription_ids=ids)
 
 
 async def task_survey_tick(ctx):
@@ -747,34 +752,43 @@ async def task_survey_tick(ctx):
                     logger.exception(f"설문 {sid} {key} 처리 실패")
 
         async def do_open(s):
+            if s.status != "SCHEDULED":
+                return
+            title, sid, push = s.title, s.id, s.push_on_open
             try:
                 async with db.begin_nested():
-                    await open_survey(db, s, push=True, arq_pool=ctx.get("redis"))
+                    await open_survey(db, s, push=push, arq_pool=ctx.get("redis"))
             except Exception as e:  # 검증 실패 — 초안으로 되돌리고 이유를 남긴다
                 s.status, s.opens_at = "DRAFT", None
-                await record_manual_event(db, "SURVEY_SCHED_FAIL", "surveys", s.title, row_id=str(s.id),
+                await record_manual_event(db, "SURVEY_SCHED_FAIL", "surveys", title, row_id=str(sid),
                                           changes={"errors": getattr(e, "errors", None) or [str(e)]})
 
         async def do_close(s):
-            s.status, s.closed_at = "CLOSED", now
-
-        async def do_remind(s):
-            await _survey_remind(ctx, db, s, now)
+            if s.status == "OPEN":  # 조회 뒤 그 사이 바뀌었을 수 있다
+                s.status, s.closed_at = "CLOSED", now
 
         await each("opened", await ids_of(Survey.status == "SCHEDULED", Survey.opens_at <= now), do_open)
         await each("closed", await ids_of(Survey.status == "OPEN", Survey.closes_at <= now), do_close)
-        await each("reminded", await ids_of(
+        for sid in await ids_of(
             Survey.status == "OPEN", Survey.closes_at.is_not(None), Survey.reminded_at.is_(None),
             Survey.remind_hours.is_not(None),
-            Survey.closes_at - sa_func.make_interval(0, 0, 0, 0, Survey.remind_hours) <= now), do_remind)
+            Survey.closes_at - sa_func.make_interval(0, 0, 0, 0, Survey.remind_hours) <= now):
+            try:
+                await _survey_remind(ctx, db, sid, now)
+                done["reminded"] += 1
+            except Exception:
+                await db.rollback()
+                logger.exception(f"설문 {sid} 리마인드 실패")
 
         try:  # 제출 안 된 채 24시간 지난 업로드
             old = (await db.execute(select(SurveyFile).where(
                 SurveyFile.response_id.is_(None), SurveyFile.created_at < now - timedelta(hours=24)))).scalars().all()
+            names = [f.stored_name for f in old]
             for f in old:
-                _rm_survey_file(f.stored_name)
                 await db.delete(f)
             await db.commit()
+            for n in names:  # DB 먼저 — 커밋이 실패해도 파일은 남는다
+                _rm_survey_file(n)
             done["files"] = len(old)
         except Exception:
             await db.rollback()
@@ -783,10 +797,11 @@ async def task_survey_tick(ctx):
         for sid in list((await db.execute(select(Survey.id).where(
                 Survey.deleted_at < now - timedelta(days=30)))).scalars().all()):  # 휴지통 30일
             try:
-                for n in (await db.execute(select(SurveyFile.stored_name).where(SurveyFile.survey_id == sid))).scalars().all():
-                    _rm_survey_file(n)
+                names = (await db.execute(select(SurveyFile.stored_name).where(SurveyFile.survey_id == sid))).scalars().all()
                 await db.delete(await db.get(Survey, sid))
                 await db.commit()
+                for n in names:
+                    _rm_survey_file(n)
                 done["purged"] += 1
             except Exception:
                 await db.rollback()

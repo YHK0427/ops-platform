@@ -692,13 +692,31 @@ async def block_tick(db, cohort_id):
     def mk(**kw):
         return Survey(cohort_id=cohort_id, title="__check_survey__", public_token=secrets.token_urlsafe(32),
                       schema=schema, **kw)
-    sch = mk(status="SCHEDULED", opens_at=now - timedelta(minutes=1))
+    from app.models import PushSubscription
+    m1, m2 = (await db.execute(select(Member.id).where(Member.is_active.is_(True))
+                               .order_by(Member.id).limit(2))).scalars().all()
+
+    class FakeRedis:
+        def __init__(self):
+            self.jobs = []
+
+        async def enqueue_job(self, name, **kw):
+            self.jobs.append((name, kw))
+    sch = mk(status="SCHEDULED", opens_at=now - timedelta(minutes=1), push_on_open=False)
+    sch_p = mk(status="SCHEDULED", opens_at=now - timedelta(minutes=1), push_on_open=True,
+                audience="SELECTED", audience_member_ids=[m1])
     bad = mk(status="SCHEDULED", opens_at=now - timedelta(minutes=1), audience="SELECTED")  # 대상 없음 → 검증 실패
     exp = mk(status="OPEN", closes_at=now - timedelta(minutes=1))
-    rem = mk(status="OPEN", closes_at=now + timedelta(hours=1), remind_hours=3)
+    rem = mk(status="OPEN", closes_at=now + timedelta(hours=1), remind_hours=3,
+             snapshot={"audience": {"member_ids": [m1, m2], "user_ids": []}})
     far = mk(status="OPEN", closes_at=now + timedelta(hours=10), remind_hours=3)
     old = mk(deleted_at=now - timedelta(days=31))
-    db.add_all([sch, bad, exp, rem, far, old])
+    db.add_all([sch, sch_p, bad, exp, rem, far, old])
+    await db.flush()
+    db.add(SurveyResponse(survey_id=rem.id, respondent_kind="MEMBER", member_id=m1, answers={}))
+    sub1 = PushSubscription(member_id=m1, endpoint="https://x/__chk1", p256dh="a", auth="b")
+    sub2 = PushSubscription(member_id=m2, endpoint="https://x/__chk2", p256dh="a", auth="b")
+    db.add_all([sub1, sub2])
     await db.flush()
     keep = mk(status="DRAFT")
     db.add(keep)
@@ -714,15 +732,26 @@ async def block_tick(db, cohort_id):
                    uploaded_by_kind="GUEST"),
         SurveyFile(survey_id=old.id, question_id="q", stored_name=fnames[2], original_name="c", content_type="x", size=1,
                    uploaded_by_kind="GUEST")])
-    ids = [x.id for x in (sch, bad, exp, rem, far, old, keep)]
-    I = dict(zip("sch bad exp rem far old keep".split(), ids))
+    ids = [x.id for x in (sch, sch_p, bad, exp, rem, far, old, keep)]
+    I = dict(zip("sch sch_p bad exp rem far old keep".split(), ids))
+    sub2_id = sub2.id
+    title_rem = rem.title
     await db.commit()
     try:
-        r = await task_survey_tick({"redis": None})
+        rd = FakeRedis()
+        r = await task_survey_tick({"redis": rd})
         print("  tick:", r)
         db.expire_all()
         g = {i: await db.get(Survey, i) for i in ids}
         assert g[I['sch']].status == "OPEN" and g[I['sch']].snapshot is not None, "예약 → OPEN"
+        assert g[I['sch_p']].status == "OPEN"
+        opens = [j for j in rd.jobs if j[1]["payload"]["tag"] in (f"survey-{I['sch']}", f"survey-{I['sch_p']}")]
+        assert [j[1]["payload"]["tag"] for j in opens] == [f"survey-{I['sch_p']}"], "push=false 예약은 열기 알림 없음"
+        rj = [j for j in rd.jobs if j[1]["payload"]["tag"] == f"survey-{I['rem']}"]
+        assert len(rj) == 1 and rj[0][0] == "task_send_push", rj
+        pl = rj[0][1]["payload"]
+        assert pl["title"] == f"마감 임박 — {title_rem}" and pl["body"] == "1시간 남았어요"             and pl["url"] == f"/member/surveys/{I['rem']}", pl
+        assert rj[0][1]["subscription_ids"] == [sub2_id], "미응답자 구독만"
         assert g[I['bad']].status == "DRAFT" and g[I['bad']].opens_at is None, "검증 실패 → DRAFT"
         ev = (await db.execute(select(AuditLog).where(AuditLog.operation == "SURVEY_SCHED_FAIL",
                                                       AuditLog.row_id == str(I['bad'])))).scalars().all()
@@ -734,7 +763,9 @@ async def block_tick(db, cohort_id):
         left = (await db.execute(select(SurveyFile.stored_name).where(SurveyFile.stored_name.in_(fnames)))).scalars().all()
         assert left == [fnames[1]], f"고아·휴지통 파일 행 삭제: {left}"
         assert [os.path.exists(f"/app/files/uploads/survey/{n}") for n in fnames] == [False, True, False], "디스크 파일"
-        await task_survey_tick({"redis": None})  # 두 번째는 변화 없음
+        rd2 = FakeRedis()
+        await task_survey_tick({"redis": rd2})  # 두 번째는 재발송 없음
+        assert not [j for j in rd2.jobs if j[1]["payload"]["tag"] == f"survey-{I['rem']}"], "리마인드 재발송"
         db.expire_all()
         assert (await db.get(Survey, I['rem'])).reminded_at is not None
         print("  OK  예약·마감·리마인드·파일·휴지통")
@@ -744,6 +775,7 @@ async def block_tick(db, cohort_id):
             sv = await db.get(Survey, i)
             if sv:
                 await db.delete(sv)
+        await db.execute(PushSubscription.__table__.delete().where(PushSubscription.endpoint.like("https://x/__chk%")))
         await db.execute(AuditLog.__table__.delete().where(AuditLog.operation == "SURVEY_SCHED_FAIL"))
         await db.commit()
         for n in fnames:
