@@ -82,11 +82,17 @@ def _same_team_sid(schema):
     return None
 
 
-def _settings_dict(s: Survey) -> dict:
-    d = {k: getattr(s, k) for k in _SETTING_KEYS}
-    d["team_session_id"] = s.team_session_id
-    d["closes_at"] = s.closes_at.isoformat() if s.closes_at else None
-    return d
+def _cmp_settings(d: dict) -> dict:
+    """classify 비교용 — 옛/새 모두 같은 키·같은 정규화(naive=KST → aware)."""
+    out = {k: d.get(k) for k in _SETTING_KEYS + ["team_session_id"]}
+    c = d.get("closes_at")
+    out["closes_at"] = _aware(c).isoformat() if c else None
+    return out
+
+
+def _trashed(s):
+    if s.deleted_at is not None:
+        raise HTTPException(409, "휴지통에 있는 설문이에요")
 
 
 def _conflict(content, code):
@@ -134,7 +140,8 @@ async def _validate_open(db, survey) -> list[str]:
             sid = sid or survey.team_session_id
             if not sid:
                 errs.append(f"'{name}': 같은 팀원 질문에 회차를 골라주세요.")
-            elif not (await db.execute(select(Team.id).where(Team.session_id == sid).limit(1))).first():
+            elif not (await db.execute(select(Team.id).join(Session, Session.id == Team.session_id).where(
+                    Team.session_id == sid, Session.cohort_id == survey.cohort_id).limit(1))).first():
                 errs.append(f"'{name}': 선택한 회차에 팀이 없어요.")
         elif src == "ATTENDEES":
             ok = sid and (await db.execute(select(Session.id).where(
@@ -236,6 +243,9 @@ async def create_survey(body: SurveyCreate, db: AsyncSession = Depends(get_db),
                created_by_user_id=me.id if me else None)
     if body.copy_from:
         src = await _get(db, cohort_id, body.copy_from)
+        if src.deleted_at is not None:
+            raise HTTPException(404, "휴지통에 있는 설문은 복사할 수 없어요")
+        s.preset_key = src.preset_key
         s.title, s.description = (src.title + " (복사)")[:200], src.description
         s.schema = copy.deepcopy(src.schema)
         for k in _SETTING_KEYS + ["team_session_id"]:
@@ -293,11 +303,17 @@ async def save_survey(sid: int, body: SurveySave, db: AsyncSession = Depends(get
     new_schema = copy.deepcopy(body.schema_)
     new_set = body.settings.model_dump()
     new_set["team_session_id"] = _same_team_sid(new_schema)
+    _trashed(s)
+    if new_set["team_session_id"] and not (await db.execute(select(Session.id).where(
+            Session.id == new_set["team_session_id"], Session.cohort_id == cohort_id))).first():
+        raise HTTPException(400, "다른 기수의 회차는 쓸 수 없어요")
+    if new_set["closes_at"]:
+        new_set["closes_at"] = _aware(new_set["closes_at"])
     total = await _resp_count(db, sid)
     if total:
-        old_set = _settings_dict(s)
-        new_cmp = {**new_set, "closes_at": new_set["closes_at"].isoformat() if new_set["closes_at"] else None}
-        needs, blocked = classify(s.schema or {}, new_schema, old_set, new_cmp)
+        old_set = _cmp_settings({**{k: getattr(s, k) for k in _SETTING_KEYS}, "team_session_id": s.team_session_id,
+                                 "closes_at": s.closes_at})
+        needs, blocked = classify(s.schema or {}, new_schema, old_set, _cmp_settings(new_set))
         if blocked:
             return _conflict({"blocked": [{"kind": c.kind, "ref": c.ref, "detail": c.detail} for c in blocked]}, 422)
         have = {(a.get("kind"), a.get("ref")) for a in body.acks}
@@ -320,9 +336,12 @@ async def save_survey(sid: int, body: SurveySave, db: AsyncSession = Depends(get
 @router.post("/{sid}/heartbeat", status_code=204)
 async def heartbeat(sid: int, request: Request, db: AsyncSession = Depends(get_db),
                     cohort_id: int = Depends(get_current_cohort_id), user: dict = Depends(require_staff)):
-    await _get(db, cohort_id, sid)
+    _trashed(await _get(db, cohort_id, sid))
     me = await resolve_current_user_row(db, user)
-    await request.app.state.arq_pool.set(f"survey_edit:{sid}:{me.id if me else ''}",
+    pool = getattr(request.app.state, "arq_pool", None)
+    if pool is None:
+        return Response(status_code=204)
+    await pool.set(f"survey_edit:{sid}:{me.id if me else ''}",
                                          (me.display_name if me else user["username"]), ex=30)
     return Response(status_code=204)
 
@@ -402,6 +421,8 @@ async def reopen(sid: int, body: ReopenIn = Body(default_factory=ReopenIn), db: 
     s = await _get(db, cohort_id, sid, for_update=True)
     _need_status(s, "CLOSED", "PAUSED")
     if body.closes_at:
+        if _aware(body.closes_at) <= _now():
+            raise HTTPException(400, "마감 시각은 지금보다 뒤여야 해요")
         s.closes_at = _aware(body.closes_at)
     s.status, s.closed_at = "OPEN", None
     paid = (await db.execute(select(SurveyReward.id).where(
@@ -415,6 +436,7 @@ async def reopen(sid: int, body: ReopenIn = Body(default_factory=ReopenIn), db: 
 async def guest_uploads(sid: int, db: AsyncSession = Depends(get_db),
                         cohort_id: int = Depends(get_current_cohort_id), _=Depends(require_staff)):
     s = await _get(db, cohort_id, sid)
+    _trashed(s)
     s.guest_uploads_blocked = False
     await db.commit()
     return {"guest_uploads_blocked": False}
@@ -424,6 +446,7 @@ async def guest_uploads(sid: int, db: AsyncSession = Depends(get_db),
 async def refresh_snapshot(sid: int, db: AsyncSession = Depends(get_db),
                            cohort_id: int = Depends(get_current_cohort_id), _=Depends(require_staff)):
     s = await _get(db, cohort_id, sid, for_update=True)
+    _trashed(s)
     if await _resp_count(db, sid):
         raise HTTPException(400, "응답이 있으면 명단을 다시 불러올 수 없어요")
     s.snapshot = await build_snapshot(db, s)

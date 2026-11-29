@@ -231,6 +231,16 @@ async def block_manage_http(db, cohort_id):
             await db.execute(select(Member.id).where(Member.cohort_id == cohort_id))).scalars().first(),
             answers={qid: "hi"}))
         await db.commit()
+        sett["closes_at"] = "2099-01-01T09:00:00"  # naive(KST) — 먼저 저장해 둔다
+        r = put(ver, with_extra)
+        assert r.status_code == 409 and r.json()["needs_ack"][0]["kind"] == "closes_earlier", r.text  # 마감 새로 정함
+        r = put(ver, with_extra, [{"kind": "closes_earlier", "ref": "closes_at"}])
+        assert r.status_code == 200, r.text
+        ver += 1
+        r = put(ver, with_extra)  # 응답·closes_at 있는 채로 그대로 다시 저장 → needs_ack 없이 통과
+        assert r.status_code == 200, r.text
+        ver += 1
+        print("  OK  변경 없는 재저장(응답+closes_at) -> 200")
         r = put(ver, schema)  # extra 삭제
         assert r.status_code == 409 and r.json()["needs_ack"][0]["kind"] == "question_removed"             and r.json()["needs_ack"][0]["affected"] == 1, r.text
         r = put(ver, schema, [{"kind": "question_removed", "ref": qid}])
@@ -238,6 +248,8 @@ async def block_manage_http(db, cohort_id):
         print("  OK  응답 있을 때 needs_ack(affected=1) -> ack 로 hidden 보존")
 
         assert httpx.delete(f"{api}/{survey_id}", headers=h).status_code == 204
+        assert put(ver, schema).status_code == 409  # 휴지통 설문은 저장 불가
+        assert httpx.post(f"{api}/{survey_id}/heartbeat", headers=h).status_code == 409
         assert survey_id in [x["id"] for x in httpx.get(f"{api}?status=TRASH", headers=h).json()]
         assert survey_id not in [x["id"] for x in httpx.get(api, headers=h).json()]
         assert httpx.post(f"{api}/{survey_id}/restore", headers=h).status_code == 200
