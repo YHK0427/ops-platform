@@ -13,6 +13,7 @@ class RespondentCtx:
     member_id: int | None = None
     user_id: int | None = None
     team_id: int | None = None
+    cohort_id: int | None = None
 
 
 class AnswerError(Exception):

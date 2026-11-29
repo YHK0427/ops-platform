@@ -7,6 +7,7 @@
 2) 명단 snapshot: TEAM 세션 팀원·후보
 3) 상점 서비스 리팩터: 실 HTTP 로 지급·삭제 (commit 되므로 끝에 원복)
 4) 운영진 API: 만들기·저장(409)·open·휴지통 (실 HTTP, 끝에 삭제)
+5) 응답자 API 익명 저장: test_anon_responses_hide_identity (실 HTTP)
 """
 import asyncio
 import copy
@@ -21,7 +22,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
 from app.database import AsyncSessionLocal
-from app.models import Cohort, Member, Session, Survey, Team, TeamMember, Ledger, User, SurveyParticipation, SurveyResponse, SurveyReward
+from app.models import Attendance, GenerationAccount, Cohort, Member, Session, Survey, Team, TeamMember, Ledger, User, SurveyParticipation, SurveyResponse, SurveyReward
 
 
 async def _expect_integrity_error(db, obj, label):
@@ -250,6 +251,165 @@ async def block_manage_http(db, cohort_id):
         await db.commit()
 
 
+async def block_anon_http(db):
+    """test_anon_responses_hide_identity — ANON / ANON_STRICT 는 응답 행에서 사람을 알 수 없다."""
+    from app.schemas.survey import SurveySettings
+
+    row = (await db.execute(
+        select(Team.session_id, Session.cohort_id).join(Session, Session.id == Team.session_id)
+        .join(TeamMember, TeamMember.team_id == Team.id).order_by(Session.id.desc()).limit(1))).first()
+    if row is None:
+        print("  SKIP 팀이 있는 세션 없음")
+        return
+    sid, cohort_id = row
+    tm = (await db.execute(select(TeamMember.team_id, TeamMember.member_id).join(Team, Team.id == TeamMember.team_id)
+                           .join(GenerationAccount, GenerationAccount.member_id == TeamMember.member_id)
+                           .join(Member, Member.id == TeamMember.member_id)
+                           .where(Team.session_id == sid, GenerationAccount.is_active.is_(True), Member.is_active.is_(True))
+                           .order_by(TeamMember.team_id, TeamMember.member_id))).all()
+    by_team = {}
+    for t, m in tm:
+        by_team.setdefault(t, []).append(m)
+    mates = next((ms for ms in by_team.values() if len(ms) >= 2), None)
+    if mates is None:
+        print("  SKIP 계정 있는 팀원 2명 이상인 팀 없음")
+        return
+    a, b = mates[:2]
+    in_team = {m for ms in by_team.values() for m in ms}
+    outsider = (await db.execute(select(GenerationAccount.member_id).join(Member, Member.id == GenerationAccount.member_id)
+                                 .where(Member.cohort_id == cohort_id, Member.is_active.is_(True),
+                                        GenerationAccount.is_active.is_(True),
+                                        GenerationAccount.member_id.notin_(in_team))
+                                 .limit(1))).scalar()
+
+    def bearer(claims):
+        return {"Authorization": "Bearer " + jwt.encode(
+            {**claims, "cohort_id": cohort_id, "exp": int(time.time()) + 600},
+            settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)}
+
+    uname = dict((await db.execute(select(GenerationAccount.member_id, GenerationAccount.username)
+                                   .where(GenerationAccount.member_id.in_([a, b, outsider or 0])))).all())
+
+    def member_h(mid):
+        return bearer({"sub": uname[mid], "member_id": mid, "account_type": "generation"})
+
+    ha, hb = member_h(a), member_h(b)
+    hc = member_h(outsider) if outsider else None
+    user = (await db.execute(select(User).where(User.is_active == True, User.cohort_id == cohort_id)
+                             .order_by(User.id))).scalars().first()
+    hs = bearer({"sub": user.username, "uid": user.id, "role": "manager"})
+    mg = "http://localhost:8000/api/v1/surveys/manage"
+    me = "http://localhost:8000/api/v1/surveys/me"
+    ids = []
+    att = (await db.execute(select(Attendance).where(Attendance.session_id == sid, Attendance.member_id == a))).scalars().first()
+    old_status = att.status if att else None
+    created_att = att is None
+    try:
+        async def make(preset, schema_fn, **over):
+            r = httpx.post(mg, headers=hs, json={"preset_key": preset})
+            assert r.status_code == 201, r.text
+            d = r.json()
+            ids.append(d["id"])
+            schema = schema_fn(d["schema"])
+            sett = {k: d[k] for k in SurveySettings.model_fields} | over
+            r = httpx.put(f"{mg}/{d['id']}", headers=hs, json={
+                "base_version": d["schema_version"], "title": "__check_survey__", "description": "",
+                "schema": schema, "settings": sett, "acks": []})
+            assert r.status_code == 200, r.text
+            r = httpx.post(f"{mg}/{d['id']}/open", headers=hs, json={})
+            assert r.status_code == 200, r.text
+            return d["id"], schema["pages"][0]["questions"][0]["id"]
+
+        def team_q(schema):
+            schema["pages"][0]["questions"][0]["config"]["session_id"] = sid
+            return schema
+
+        def text_q(schema):
+            schema["pages"][0]["questions"] = [{"id": "q_text01", "type": "short", "title": "한마디", "description": "",
+                                                "image": None, "required": True, "hidden": False, "config": {}}]
+            return schema
+
+        # 결석 처리한 팀원 a 도 같은 팀 설문(ANON)에 제출할 수 있다
+        if att is None:
+            db.add(Attendance(session_id=sid, member_id=a, status="ABSENT"))
+        else:
+            att.status = "ABSENT"
+        await db.commit()
+        s1, q1 = await make("best_cooperation", team_q)
+        g = httpx.get(f"{me}/{s1}", headers=ha)
+        assert g.status_code == 200 and g.json()["my_response"] is None and not g.json()["submitted"], g.text
+        cand_ids = [c["id"] for c in g.json()["candidates"][q1]]
+        assert a not in cand_ids and b in cand_ids and set(cand_ids) <= set(by_team[next(t for t, ms in by_team.items() if a in ms)]), cand_ids
+        r = httpx.put(f"{me}/{s1}/response", headers=ha, json={"answers": {q1: {"ids": [b]}}})
+        assert r.status_code == 200, r.text
+        print("  OK  결석 팀원도 같은 팀 설문 제출")
+        assert httpx.put(f"{me}/{s1}/response", headers=hb, json={"answers": {q1: {"ids": [a]}}}).status_code == 200
+        r = httpx.put(f"{me}/{s1}/response", headers=ha, json={"answers": {q1: {"ids": [a]}}})
+        assert r.status_code == 422 and r.json()["invalid"] and r.json()["missing"] == [], r.text  # 본인 선택
+        r = httpx.put(f"{me}/{s1}/response", headers=ha, json={"answers": {q1: {"ids": [b, a]}}})
+        assert r.status_code == 422
+        assert httpx.put(f"{me}/{s1}/response", headers=ha, json={"answers": {}}).json()["missing"] == [q1]
+        r = httpx.put(f"{me}/{s1}/response", headers=ha, json={"answers": {q1: {"ids": [b]}}})
+        assert r.status_code == 200
+        db.expire_all()
+        rows = (await db.execute(select(SurveyResponse).where(SurveyResponse.survey_id == s1))).scalars().all()
+        assert len(rows) == 2, "재제출은 같은 행을 고친다"
+        assert all(x.member_id is None and x.user_id is None and x.anon_key and x.team_id for x in rows)
+        assert sorted(x.edit_count or 0 for x in rows) == [0, 1], [x.edit_count for x in rows]
+        mine = httpx.get(f"{me}/{s1}", headers=ha).json()
+        assert mine["submitted"] and mine["my_response"]["answers"][q1] == {"ids": [b]}, mine
+        print("  OK  ANON: member_id NULL, anon_key 있음, 재제출 = 수정(edit_count 1, 행 2개)")
+        lst = httpx.get(me, headers=ha).json()
+        assert s1 in [i["id"] for i in lst["answered"]] and s1 not in [i["id"] for i in lst["pending"]]
+        if hc:
+            assert httpx.get(f"{me}/{s1}", headers=hc).status_code == 403
+            assert httpx.put(f"{me}/{s1}/response", headers=hc, json={"answers": {}}).status_code == 403
+            assert s1 not in [i["id"] for k in ("pending", "answered", "missed") for i in httpx.get(me, headers=hc).json()[k]]
+            print("  OK  대상 아닌 기수원 403, 목록에도 안 보임")
+        else:
+            print("  SKIP 대상 아닌 기수원 없음")
+
+        # 완전 익명: 식별값 없음, 참여 기록 2행, 수정 불가
+        s2, _ = await make("blank", text_q, anonymity="ANON_STRICT", audience="SELECTED",
+                            audience_member_ids=[a, b], audience_user_ids=[], allow_edit=True)
+        for h in (ha, hb):
+            r = httpx.put(f"{me}/{s2}/response", headers=h, json={"answers": {"q_text01": {"text": "hi"}}})
+            assert r.status_code == 200, r.text
+        r = httpx.put(f"{me}/{s2}/response", headers=ha, json={"answers": {"q_text01": {"text": "again"}}})
+        assert r.status_code == 409 and "수정할 수 없어요" in r.text, r.text
+        g = httpx.get(f"{me}/{s2}", headers=ha).json()
+        assert g["submitted"] is True and g["my_response"] is None
+        db.expire_all()
+        rows = (await db.execute(select(SurveyResponse).where(SurveyResponse.survey_id == s2))).scalars().all()
+        assert len(rows) == 2
+        for x in rows:
+            assert x.member_id is None and x.user_id is None and x.anon_key is None and x.guest_token_hash is None
+            assert x.updated_at is None and x.edit_count is None
+            assert (x.submitted_at.hour, x.submitted_at.minute, x.submitted_at.second) == (0, 0, 0)
+        parts = (await db.execute(select(SurveyParticipation).where(SurveyParticipation.survey_id == s2))).scalars().all()
+        assert sorted(p.member_id for p in parts) == sorted([a, b])
+        if hc:
+            assert httpx.put(f"{me}/{s2}/response", headers=hc, json={"answers": {}}).status_code == 403
+        print("  OK  ANON_STRICT: 식별값 없음, 참여 2행, 두 번째 제출 409")
+
+        # 마감 후 409
+        assert httpx.post(f"{mg}/{s1}/close", headers=hs).status_code == 200
+        r = httpx.put(f"{me}/{s1}/response", headers=hb, json={"answers": {q1: {"ids": [a]}}})
+        assert r.status_code == 409 and "마감됐어요" in r.text, r.text
+        print("  OK  마감 후 409")
+    finally:
+        await db.rollback()
+        att = (await db.execute(select(Attendance).where(Attendance.session_id == sid, Attendance.member_id == a))).scalars().first()
+        if att is not None:
+            if created_att:
+                await db.delete(att)
+            else:
+                att.status = old_status
+        for i in ids:
+            await db.execute(Survey.__table__.delete().where(Survey.id == i))
+        await db.commit()
+
+
 async def main():
     async with AsyncSessionLocal() as db:
         cohort_id = (await db.execute(select(Cohort.id).order_by(Cohort.id.desc()))).scalars().first()
@@ -265,6 +425,9 @@ async def main():
             await block_merit_http(db, cohort_id, member_id)
             print("[4] 운영진 API (HTTP)")
             await block_manage_http(db, cohort_id)
+            print("[5] 응답자 API 익명 (HTTP)")
+            await db.rollback()
+            await block_anon_http(db)
         finally:
             await db.rollback()  # 위 블록이 만든 행은 전부 버린다
         # rollback 으로 안 지워지는 것 방지: 남은 흔적 확인

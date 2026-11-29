@@ -111,3 +111,17 @@ def test_null_required_is_missing_and_number_nan():
         with pytest.raises(AnswerError) as e:
             clean_answers(s, {"q_x": {"text": "a"}, "q_n": {"text": t}}, CTX, {})
         assert "q_n" in e.value.invalid
+
+
+def test_respondent_view_hides_and_shuffles():
+    import random
+    from app.services.survey_schema import respondent_view
+    opts = [{"id": f"o_{i}aa", "label": str(i), "deleted": i == 2} for i in range(5)]
+    schema = S([Q("q_aa1", "single", options=opts, shuffle=True, reward={"score": 1}),
+                Q("q_bb1", "short"), {**Q("q_cc1", "short"), "hidden": True}])
+    v = respondent_view(schema, True, random.Random(1))
+    qs = {q["id"]: q for q in v["pages"][0]["questions"]}
+    assert set(qs) == {"q_aa1", "q_bb1"}
+    got = [o["id"] for o in qs["q_aa1"]["config"]["options"]]
+    assert sorted(got) == ["o_0aa", "o_1aa", "o_3aa", "o_4aa"] and "reward" not in qs["q_aa1"]["config"]
+    assert len(schema["pages"][0]["questions"]) == 3 and len(opts) == 5  # 원본 불변

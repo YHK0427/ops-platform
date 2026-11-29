@@ -268,6 +268,28 @@ async def get_current_member(
     return actor
 
 
+async def get_respondent(
+    request: Request,
+    token: str = Depends(oauth2_scheme),
+    db: AsyncSession = Depends(get_db),
+):
+    """설문 응답자 — 기수원 토큰이면 get_current_member, 아니면 운영진 get_current_user 경로.
+    RespondentCtx(kind, member_id|user_id, cohort_id) 반환 (team_id 는 설문별로 핸들러가 채운다)."""
+    from app.services.survey_answers import RespondentCtx
+    try:
+        generation = jwt.get_unverified_claims(token).get("account_type") == "generation"
+    except JWTError:
+        generation = False  # 서명 전 단계 — 아래 get_current_user 가 401 을 낸다
+    if generation:
+        m = await get_current_member(request, token, db)
+        return RespondentCtx(kind="MEMBER", member_id=m["member_id"], cohort_id=m["cohort_id"])
+    u = await get_current_user(request, token)
+    row = await resolve_current_user_row(db, u)
+    if row is None or not row.is_active:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="인증 정보가 유효하지 않습니다")
+    return RespondentCtx(kind="USER", user_id=row.id, cohort_id=row.cohort_id)
+
+
 async def decode_ws_token(token: str, db: AsyncSession) -> dict | None:
     """WebSocket용 토큰 검증 (브라우저 WS는 Authorization 헤더 불가 → 쿼리 토큰).
 

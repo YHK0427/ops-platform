@@ -181,3 +181,23 @@ def walk_path(schema, answers):
             target = _next_of(pages, cur)
         cur = by_id.get(target) if isinstance(target, str) and target != "submit" else None
     return path
+
+
+def respondent_view(schema, shuffle_questions=False, rng=None):
+    """응답자에게 줄 schema — 숨긴 질문·지운 선택지·상점 설정 제외, 셔플 적용 (원본은 건드리지 않는다)."""
+    import random
+    rng = rng or random
+    out = copy.deepcopy(schema or {})
+    for page in out.get("pages", []):
+        qs = [q for q in page.get("questions", []) if not q.get("hidden")]
+        for q in qs:
+            cfg = q.get("config") or {}
+            cfg.pop("reward", None)
+            if isinstance(cfg.get("options"), list):
+                cfg["options"] = [o for o in cfg["options"] if not o.get("deleted")]
+                if cfg.get("shuffle"):
+                    rng.shuffle(cfg["options"])
+        if shuffle_questions:
+            rng.shuffle(qs)
+        page["questions"] = qs
+    return out
