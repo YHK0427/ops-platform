@@ -1,0 +1,107 @@
+import copy
+
+import pytest
+
+from app.services.survey_diff import apply_acks, classify
+
+
+def _schema(options=None, qtype="single", extra_q=None, config=None):
+    cfg = {"options": options if options is not None else [
+        {"id": "o_aa", "label": "참가"}, {"id": "o_bb", "label": "불참"}]}
+    cfg.update(config or {})
+    qs = [{"id": "q_aa", "type": qtype, "title": "참가하나요?", "required": False, "config": cfg}]
+    qs += extra_q or []
+    return {"pages": [{"id": "p_aa", "title": "기본", "questions": qs}]}
+
+
+def kinds(chs):
+    return sorted(c.kind for c in chs)
+
+
+def test_label_change_is_free():
+    old = _schema()
+    new = copy.deepcopy(old)
+    new["pages"][0]["questions"][0]["config"]["options"][0]["label"] = "참석"
+    assert classify(old, new, {}, {}) == ([], [])
+
+
+def test_add_question_is_free():
+    old = _schema()
+    new = copy.deepcopy(old)
+    new["pages"][0]["questions"].insert(0, {"id": "q_bb", "type": "short", "title": "x", "config": {}})
+    assert classify(old, new, {}, {}) == ([], [])
+
+
+def test_delete_option_with_answers_needs_ack_and_hides():
+    old = _schema()
+    new = copy.deepcopy(old)
+    del new["pages"][0]["questions"][0]["config"]["options"][1]
+    ack, blocked = classify(old, new, {}, {})
+    assert blocked == [] and kinds(ack) == ["option_removed"]
+    assert ack[0].detail["label"] == "불참"
+    with pytest.raises(ValueError):
+        apply_acks(old, new, [])
+    out = apply_acks(old, new, [{"kind": ack[0].kind, "ref": ack[0].ref}])
+    opts = out["pages"][0]["questions"][0]["config"]["options"]
+    assert opts[1]["id"] == "o_bb" and opts[1]["deleted"] is True
+    assert len(new["pages"][0]["questions"][0]["config"]["options"]) == 1  # 입력 불변
+
+
+def test_delete_question_hides():
+    old = _schema(extra_q=[{"id": "q_bb", "type": "short", "title": "이름", "config": {}}])
+    new = copy.deepcopy(old)
+    del new["pages"][0]["questions"][1]
+    ack, _ = classify(old, new, {}, {})
+    assert kinds(ack) == ["question_removed"] and ack[0].detail["title"] == "이름"
+    out = apply_acks(old, new, [{"kind": ack[0].kind, "ref": ack[0].ref}])
+    q = out["pages"][0]["questions"][1]
+    assert q["id"] == "q_bb" and q["hidden"] is True
+
+
+def test_type_change_blocked():
+    old = _schema()
+    new = copy.deepcopy(old)
+    new["pages"][0]["questions"][0]["type"] = "multi"
+    assert kinds(classify(old, new, {}, {})[1]) == ["type_changed"]
+
+
+def test_made_required_and_count_reduced():
+    old = _schema(qtype="multi", config={"max": 3})
+    new = copy.deepcopy(old)
+    q = new["pages"][0]["questions"][0]
+    q["required"] = True
+    q["config"]["max"] = 2
+    assert kinds(classify(old, new, {}, {})[0]) == ["count_reduced", "made_required"]
+
+
+def test_roster_and_team_session_blocked():
+    old = _schema(qtype="people", config={"source": "COHORT", "exclude_ids": [1]})
+    new = copy.deepcopy(old)
+    new["pages"][0]["questions"][0]["config"]["source"] = "STAFF"
+    assert kinds(classify(old, new, {"team_session_id": 1}, {"team_session_id": 2})[1]) == [
+        "roster_changed", "team_session_changed"]
+
+
+def test_anon_to_named_blocked():
+    s = _schema()
+    assert kinds(classify(s, s, {"anonymity": "ANON"}, {"anonymity": "NAMED"})[1]) == ["anonymity_weakened"]
+    assert kinds(classify(s, s, {"anonymity": "ANON_STRICT"}, {"anonymity": "ANON"})[1]) == ["anonymity_weakened"]
+
+
+def test_named_to_anon_allowed():
+    s = _schema()
+    assert classify(s, s, {"anonymity": "NAMED"}, {"anonymity": "ANON"}) == ([], [])
+
+
+def test_closes_earlier_and_audience_reduced():
+    s = _schema()
+    a, _ = classify(s, s, {"closes_at": "2026-12-10T00:00:00+00:00", "audience": "MEMBERS_STAFF"},
+                    {"closes_at": "2026-12-01T00:00:00+00:00", "audience": "MEMBERS"})
+    assert kinds(a) == ["audience_reduced", "closes_earlier"]
+    a, _ = classify(s, s, {"closes_at": "2026-12-10T00:00:00Z"}, {"closes_at": None})
+    assert a == []
+    a, _ = classify(s, s, {"closes_at": None}, {"closes_at": "2026-12-01T00:00:00Z"})
+    assert kinds(a) == ["closes_earlier"]
+    a, _ = classify(s, s, {"audience": "SELECTED", "audience_member_ids": [1, 2]},
+                    {"audience": "SELECTED", "audience_member_ids": [1]})
+    assert kinds(a) == ["audience_reduced"]
