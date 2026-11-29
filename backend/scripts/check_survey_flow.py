@@ -5,15 +5,21 @@
 블록마다 async 함수 하나 — main() 이 순서대로 부른다. 다음 작업들이 블록을 덧붙인다.
 1) 테이블 제약: 실명 응답 중복 / 상점 활성 중복 / 참여 기록 중복
 2) 명단 snapshot: TEAM 세션 팀원·후보
+3) 상점 서비스 리팩터: 실 HTTP 로 지급·삭제 (commit 되므로 끝에 원복)
 """
 import asyncio
 import secrets
+import time
+
+import httpx
+from jose import jwt
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
+from app.config import settings
 from app.database import AsyncSessionLocal
-from app.models import Cohort, Member, Session, Survey, Team, TeamMember, SurveyParticipation, SurveyResponse, SurveyReward
+from app.models import Cohort, Member, Session, Survey, Team, TeamMember, Ledger, User, SurveyParticipation, SurveyResponse, SurveyReward
 
 
 async def _expect_integrity_error(db, obj, label):
@@ -110,6 +116,39 @@ async def block_roster(db, cohort_id):
     print(f"  OK  세션 {sid}: 팀 {len(snap['teams'])}개, 팀원 {len(allm)}명, 활성 멤버 {len(snap['candidates']['q_all'])}명, staff {len(snap['candidates']['q_staff'])}명")
 
 
+async def block_merit_http(db, cohort_id, member_id):
+    user = (await db.execute(select(User).where(User.is_active == True, User.cohort_id == cohort_id)
+                             .order_by(User.id))).scalars().first()
+    token = jwt.encode({"sub": user.username, "uid": user.id, "role": "manager", "cohort_id": cohort_id,
+                        "exp": int(time.time()) + 600}, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+    h = {"Authorization": f"Bearer {token}"}
+    api = "http://localhost:8000/api/v1/ledger"
+
+    async def state():
+        db.expire_all()
+        m = await db.get(Member, member_id)
+        n = (await db.execute(select(func.count()).select_from(Ledger).where(Ledger.member_id == member_id))).scalar()
+        return m.total_plus_score, m.net_score, n
+
+    before = await state()
+    ledger_id = None
+    try:
+        r = httpx.post(f"{api}/merit", headers=h, json={"member_ids": [member_id], "reason": "__check merit", "score_delta": 1})
+        assert r.status_code == 200, r.text
+        ledger_id = r.json()[0]["id"]
+        after = await state()
+        assert after == (before[0] + 1, before[1] + 1, before[2] + 1), (before, after)
+        print("  OK  POST /ledger/merit: 장부 1행·total_plus_score +1")
+        r = httpx.delete(f"{api}/{ledger_id}", headers=h)
+        assert r.status_code == 204, r.text
+        ledger_id = None
+        assert await state() == before, "DELETE 후 원복 안 됨"
+        print("  OK  DELETE /ledger/{id}: 원복")
+    finally:
+        if ledger_id is not None:  # 중간 실패 시 정리
+            httpx.delete(f"{api}/{ledger_id}", headers=h)
+
+
 async def main():
     async with AsyncSessionLocal() as db:
         cohort_id = (await db.execute(select(Cohort.id).order_by(Cohort.id.desc()))).scalars().first()
@@ -120,6 +159,9 @@ async def main():
             await block_tables(db, cohort_id, member_id)
             print("[2] 명단 snapshot")
             await block_roster(db, cohort_id)
+            await db.rollback()  # 서버가 같은 행을 잠그지 않게 앞 블록 트랜잭션 종료
+            print("[3] 상점 서비스 (HTTP)")
+            await block_merit_http(db, cohort_id, member_id)
         finally:
             await db.rollback()  # 위 블록이 만든 행은 전부 버린다
         # rollback 으로 안 지워지는 것 방지: 남은 흔적 확인

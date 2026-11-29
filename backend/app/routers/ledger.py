@@ -90,30 +90,11 @@ async def give_merit(
             raise HTTPException(status_code=404, detail="멤버를 찾을 수 없습니다")
         members_to_update.append(member)
 
-    from app.services.ledger_utils import recalculate_deposit_after
+    from app.services.merit import apply_merit
 
     for member in members_to_update:
-        # 1. Update Score
-        member.total_plus_score += req.score_delta
-        member.net_score = member.total_plus_score + member.total_minus_score
-
-        # 2. Create Ledger
-        entry = Ledger(
-            member_id=member.id,
-            type=LedgerType.MERIT,
-            amount_krw=0,
-            score_delta=req.score_delta,
-            description=req.reason,
-            deposit_after=0,  # recalculate에서 보정
-            created_by=current_user["username"],
-            session_id=req.session_id,
-        )
-        db.add(entry)
-        created_entries.append(entry)
-
-    await db.flush()
-    for member in members_to_update:
-        await recalculate_deposit_after(db, member.id)
+        created_entries.append(await apply_merit(
+            db, member, req.score_delta, req.reason, current_user["username"], req.session_id))
     await db.commit()
 
     # Refresh to get IDs
@@ -364,27 +345,14 @@ async def delete_ledger_entry(
     if not member or member.cohort_id != cohort_id:
         raise HTTPException(status_code=404, detail="Ledger entry not found")
 
-    from app.services.ledger_utils import recalculate_deposit_after
-
-    # 점수 효과 역전
-    if entry.score_delta > 0:
-        member.total_plus_score = max(0, member.total_plus_score - entry.score_delta)
-    elif entry.score_delta < 0:
-        member.total_minus_score = min(0, member.total_minus_score - entry.score_delta)
-
-    if entry.score_delta != 0:
-        member.net_score = member.total_plus_score + member.total_minus_score
-
-    member_id = entry.member_id
     # 로그용으로 삭제 전 내용 캡처
     _name = member.name
     _type = entry.type
     _sdelta = entry.score_delta
     _amt = entry.amount_krw
     _desc = entry.description or ""
-    await db.delete(entry)
-    await db.flush()
-    await recalculate_deposit_after(db, member_id)
+    from app.services.merit import revert_ledger
+    await revert_ledger(db, entry)
     await db.commit()
     _parts = []
     if _sdelta:
