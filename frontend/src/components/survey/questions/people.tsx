@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import type { CountMode, PeopleConfig, PeopleSourceKind } from "@/types/survey";
 import {
-    Bars, ErrorText, NumField, NoResult, SelectField, ToggleRow, cfgSetter, inputCls,
+    Bars, ErrorText, NumField, NoResult, SelectField, ToggleRow, cfgSetter, inputCls, peopleNames,
     type AnswerProps, type EditorProps, type ResultProps,
 } from "./common";
 
@@ -42,7 +42,9 @@ export function PeopleConfigEditor({ cfg, onChange, withCount = true }: {
 
 export function Editor({ q, onChange }: EditorProps) {
     const set = cfgSetter(q, onChange);
-    return <PeopleConfigEditor cfg={{ source: "COHORT", ...q.config } as PeopleConfig} onChange={set} />;
+    // source 가 비어 있는 채로 저장되지 않게 매번 같이 넣는다
+    return <PeopleConfigEditor cfg={{ source: "COHORT", ...q.config } as PeopleConfig}
+        onChange={(p) => set({ source: q.config.source ?? "COHORT", ...p })} />;
 }
 
 // ── 이름·초성 검색 ─────────────────────────────────────────────────────────
@@ -58,7 +60,15 @@ const choseong = (s: string) =>
 export function matchName(name: string, query: string): boolean {
     const t = query.trim().toLowerCase();
     if (!t) return true;
-    return name.toLowerCase().includes(t) || (/^[ㄱ-ㅎ]+$/.test(t) && choseong(name).includes(t));
+    if (name.toLowerCase().includes(t)) return true;
+    // "김ㅅ" 처럼 완성 글자 + 초성이 섞이면: 글자별로 완성 글자는 그대로, 초성은 초성끼리 비교
+    if (!/[ㄱ-ㅎ]/.test(t)) return false;
+    const n = [...name.toLowerCase()], qs = [...t];
+    const eq = (c: string, x: string) => (/[ㄱ-ㅎ]/.test(x) ? choseong(c) === x : c === x);
+    for (let i = 0; i + qs.length <= n.length; i++) {
+        if (qs.every((x, j) => eq(n[i + j], x))) return true;
+    }
+    return false;
 }
 
 /** 고를 수 있는 최대 인원 — 최소(MIN)는 상한이 없다 */
@@ -114,8 +124,10 @@ export function Answer({ q, value, onChange, candidates = [], error }: AnswerPro
     );
 }
 
-export function Result({ data, names = {} }: ResultProps) {
-    const rows = Object.entries(data?.counts ?? {}).map(([id, count]) => ({ key: id, label: names[id] ?? id, count }));
+export function Result({ q, data, names }: ResultProps) {
+    const nm = peopleNames(q, names);
+    const rows = Object.entries(data?.counts ?? {}).map(([id, count]) => ({ key: id, label: nm[id] ?? id, count }))
+        .sort((a, b) => b.count - a.count);
     if (!rows.length) return <NoResult />;
     return <Bars rows={rows} total={data?.n} />;
 }

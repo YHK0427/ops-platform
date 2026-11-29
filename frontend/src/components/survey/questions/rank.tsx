@@ -11,7 +11,7 @@ import { GripVertical, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { PeopleConfig } from "@/types/survey";
 import {
-    ErrorText, NoResult, NumField, OptionsEditor, ToggleRow, cfgSetter,
+    ErrorText, NoResult, NumField, OptionsEditor, ToggleRow, cfgSetter, peopleNames,
     type AnswerProps, type EditorProps, type ResultProps,
 } from "./common";
 import { PeopleConfigEditor } from "./people";
@@ -113,9 +113,14 @@ export function Answer({ q, value, onChange, candidates = [], error }: AnswerPro
 }
 
 /** 종합 순위표 — 점수 > 1위 표 수 > 평균 순위, 셋 다 같으면 동점 */
-export function Result({ q, data, names = {} }: ResultProps) {
+export function Result({ q, data, names }: ResultProps) {
     const rows = data?.ranking ?? [];
     if (!rows.length) return <NoResult />;
+    const nm = peopleNames(q, names);
+    // 동점은 같은 순위 번호 (1, 1, 3 …)
+    const same = (a: typeof rows[number], b: typeof rows[number]) => a.score === b.score && a.first === b.first && a.avg === b.avg;
+    const no: number[] = [];
+    rows.forEach((r, i) => no.push(i > 0 && same(rows[i - 1], r) ? no[i - 1] : i + 1));
     const opt = new Map((q.config.options ?? []).map((o) => [o.id, o.label]));
     return (
         <div className="overflow-x-auto">
@@ -130,9 +135,9 @@ export function Result({ q, data, names = {} }: ResultProps) {
                 <tbody>
                     {rows.map((r, i) => (
                         <tr key={r.key} className="border-t border-[var(--color-border)]">
-                            <td className="py-1.5 pr-2 tabular-nums">{i + 1}</td>
+                            <td className="py-1.5 pr-2 tabular-nums">{no[i]}</td>
                             <td className="pr-2 break-words">
-                                {r.label ?? opt.get(String(r.key)) ?? names[String(r.key)] ?? r.key}
+                                {r.label ?? opt.get(String(r.key)) ?? nm[String(r.key)] ?? r.key}
                                 {r.tie && <span className="ml-1 text-xs text-amber-600">동점</span>}
                             </td>
                             <td className="pr-2 text-right tabular-nums">{r.score}</td>

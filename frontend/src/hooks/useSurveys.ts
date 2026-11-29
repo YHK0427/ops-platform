@@ -182,6 +182,8 @@ export function usePublicSurvey(token: string | undefined) {
     return useQuery({
         queryKey: surveyKeys.pub(token ?? ""),
         enabled: !!token,
+        // 없는 링크(404)·막힘(403) 같은 4xx 는 다시 해도 같다 — 네트워크·5xx 만 다시
+        retry: (n, e) => n < 2 && !(isAxiosError(e) && (e.response?.status ?? 500) < 500),
         queryFn: async () => (await publicApi.get<RespondentSurvey | PublicLoginRequired>(
             `/surveys/${token}`, { headers: { "X-Guest-Token": getGuestToken(token!) } })).data,
     });

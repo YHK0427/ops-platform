@@ -5,21 +5,21 @@ import {
 } from "lucide-react";
 import { newId, type QuestionConfig, type QuestionType } from "@/types/survey";
 import type { AnswerProps, EditorProps, ResultProps } from "./common";
-import * as single from "./single";
-import * as multi from "./multi";
-import * as dropdown from "./dropdown";
-import * as people from "./people";
-import * as rank from "./rank";
-import * as short from "./short";
-import * as long from "./long";
-import * as scale from "./scale";
-import * as stars from "./stars";
-import * as date from "./date";
-import * as time from "./time";
-import * as grid from "./grid";
-import * as file from "./file";
-import * as info from "./info";
-import * as name from "./name";
+import * as single_ from "./single";
+import * as multi_ from "./multi";
+import * as dropdown_ from "./dropdown";
+import * as people_ from "./people";
+import * as rank_ from "./rank";
+import * as short_ from "./short";
+import * as long_ from "./long";
+import * as scale_ from "./scale";
+import * as stars_ from "./stars";
+import * as date_ from "./date";
+import * as time_ from "./time";
+import * as grid_ from "./grid";
+import * as file_ from "./file";
+import * as info_ from "./info";
+import * as name_ from "./name";
 
 export type QuestionGroup = "choose" | "write" | "etc";
 
@@ -36,6 +36,12 @@ export interface QuestionKind {
     /** 결과 화면 (질문별 집계 그림) */
     Result: FC<ResultProps>;
 }
+
+/** 모듈에서 화면 3개만 꺼낸다 (모듈의 다른 export 가 종류 정보에 섞이지 않게) */
+const ui = ({ Editor, Answer, Result }: Pick<QuestionKind, "Editor" | "Answer" | "Result">) => ({ Editor, Answer, Result });
+const single = ui(single_), multi = ui(multi_), dropdown = ui(dropdown_), people = ui(people_), rank = ui(rank_),
+    short = ui(short_), long = ui(long_), scale = ui(scale_), stars = ui(stars_), date = ui(date_), time = ui(time_),
+    grid = ui(grid_), file = ui(file_), info = ui(info_), name = ui(name_);
 
 const opts = (n: number) => ({
     options: Array.from({ length: n }, (_, i) => ({ id: newId("o"), label: `선택지 ${i + 1}`, goto: null, deleted: false })),

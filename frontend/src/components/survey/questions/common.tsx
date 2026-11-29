@@ -30,8 +30,14 @@ export interface AnswerProps {
 export interface ResultProps {
     q: SurveyQuestion;
     data?: QuestionResult;
-    /** 사람 id → 이름 (results.names.members + users 를 합쳐서) */
-    names?: Record<string, string>;
+    /** results.names 그대로 — 기수원 id 와 운영진 id 는 서로 겹칠 수 있어 따로 둔다 */
+    names?: { members: Record<string, string>; users: Record<string, string> };
+}
+
+/** 이 질문 결과의 사람 id → 이름 표. 명단이 운영진이면 운영진(users) id, 아니면 기수원(members) id 다. */
+export function peopleNames(q: SurveyQuestion, names?: ResultProps["names"]): Record<string, string> {
+    const src = q.type === "rank" ? q.config.people_source?.source : q.config.source;
+    return (src === "STAFF" ? names?.users : names?.members) ?? {};
 }
 
 /** 파일 질문이 올릴 때 쓰는 함수 — 응답 화면이 감싸서 내려준다(기수원/공개 링크가 서로 다른 API) */

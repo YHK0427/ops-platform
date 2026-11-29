@@ -16,7 +16,7 @@ export function Editor({ q, onChange }: EditorProps) {
         <div className="space-y-1">
             <SelectField<Kind> label="답 검사" value={(v.kind ?? "") as Kind}
                 options={[["", "없음"], ["number", "숫자"], ["phone", "전화번호"], ["email", "이메일"]]}
-                onChange={(k) => patch({ kind: k || null })} />
+                onChange={(k) => set({ validate: k ? { kind: k, min: null, max: null, pattern: null } : null })} />
             {(num || !v.kind) && (
                 <>
                     <NumField label={num ? "최솟값" : "최소 글자 수"} value={v.min} onChange={(n) => patch({ min: n })} />
