@@ -105,3 +105,41 @@ def test_closes_earlier_and_audience_reduced():
     a, _ = classify(s, s, {"audience": "SELECTED", "audience_member_ids": [1, 2]},
                     {"audience": "SELECTED", "audience_member_ids": [1]})
     assert kinds(a) == ["audience_reduced"]
+
+
+def test_hidden_items_missing_from_new_are_restored_without_ack():
+    old = _schema(extra_q=[{"id": "q_bb", "type": "short", "title": "숨김", "hidden": True, "config": {}}])
+    old["pages"][0]["questions"][0]["config"]["options"][1]["deleted"] = True
+    new = copy.deepcopy(old)
+    del new["pages"][0]["questions"][1]
+    del new["pages"][0]["questions"][0]["config"]["options"][1]
+    assert classify(old, new, {}, {}) == ([], [])
+    out = apply_acks(old, new, [])
+    qs = out["pages"][0]["questions"]
+    assert qs[1]["id"] == "q_bb" and qs[1]["hidden"] is True
+    assert qs[0]["config"]["options"][1]["deleted"] is True
+
+
+def test_apply_acks_with_zero_pages():
+    old = _schema()
+    out = apply_acks(old, {"pages": []}, [{"kind": "question_removed", "ref": "q_aa"}])
+    assert out["pages"][0]["questions"][0]["hidden"] is True
+
+
+def _cnt(qtype, **cfg):
+    return _schema(qtype=qtype, config=cfg)
+
+
+def _reduced(old, new):
+    return kinds(classify(old, new, {}, {})[0]) == ["count_reduced"]
+
+
+def test_count_boundaries():
+    assert _reduced(_cnt("multi"), _cnt("multi", max=2))            # 무제한 -> 제한
+    assert _reduced(_cnt("multi", min=1), _cnt("multi", min=2))
+    assert _reduced(_cnt("people", count_mode="EXACT", count=2), _cnt("people", count_mode="EXACT", count=3))
+    assert _reduced(_cnt("people", count_mode="MAX", count=2), _cnt("people", count_mode="EXACT", count=2))
+    assert _reduced(_cnt("rank", top_n=3), _cnt("rank", top_n=2))
+    assert not _reduced(_cnt("multi", max=2), _cnt("multi", max=3))  # 완화는 자유
+    assert not _reduced(_cnt("multi", min=2), _cnt("multi", min=1))
+    assert not _reduced(_cnt("people", count_mode="EXACT", count=2), _cnt("people", count_mode="MAX", count=3))

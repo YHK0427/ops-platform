@@ -7,7 +7,6 @@ from app.services.survey_schema import iter_questions
 
 _ANON = {"NAMED": 0, "ANON": 1, "ANON_STRICT": 2}
 _AUD = {"SELECTED": 0, "MEMBERS": 1, "MEMBERS_STAFF": 2, "ANYONE": 3}
-_COUNT_KEYS = ("count", "max", "exact", "top_n")  # 줄이면 확인 필요
 _ROSTER_KEYS = ("source", "session_id", "people_source")
 _ROSTER_SETS = ("pick_ids", "exclude_ids")
 
@@ -34,6 +33,32 @@ def _opts(q):
     return {o["id"]: o for o in (q.get("config") or {}).get("options") or []}
 
 
+def _bounds(q):
+    """질문이 허용하는 답 개수 구간 (lo, hi). hi None = 제한 없음. 이전 답이 새 구간을 벗어날 수 있으면 count_reduced."""
+    c = q.get("config") or {}
+    t = q.get("type")
+    num = lambda k: c[k] if isinstance(c.get(k), int) and not isinstance(c.get(k), bool) else None
+    if t == "multi":
+        if num("exact") is not None:
+            return (c["exact"], c["exact"])
+        return (num("min") or 0, num("max"))
+    if t == "people":
+        n = num("count")
+        if n is None:
+            return (0, None)
+        mode = c.get("count_mode") or "EXACT"
+        return (0, n) if mode == "MAX" else (n, None) if mode == "MIN" else (n, n)
+    if t == "rank":
+        n = num("top_n")
+        return (n, n) if n is not None else (0, None)
+    return (0, None)
+
+
+def _wider(old, new):
+    """new 구간이 old 구간을 모두 포함하면 True."""
+    return new[0] <= old[0] and (new[1] is None or (old[1] is not None and old[1] <= new[1]))
+
+
 def _live(x):
     return not (x.get("hidden") or x.get("deleted"))
 
@@ -55,9 +80,9 @@ def classify(old, new, old_settings, new_settings):
         if not q.get("required") and n.get("required"):
             ack.append(Change("made_required", qid, {"title": title}))
         oc, nc = q.get("config") or {}, n.get("config") or {}
-        for k in _COUNT_KEYS:
-            if isinstance(oc.get(k), int) and isinstance(nc.get(k), int) and nc[k] < oc[k]:
-                ack.append(Change("count_reduced", qid, {"title": title, "field": k, "old": oc[k], "new": nc[k]}))
+        ob, nb = _bounds(q), _bounds(n)
+        if not _wider(ob, nb):
+            ack.append(Change("count_reduced", qid, {"title": title, "old": list(ob), "new": list(nb)}))
         if any(oc.get(k) != nc.get(k) for k in _ROSTER_KEYS) or any(
                 set(oc.get(k) or []) != set(nc.get(k) or []) for k in _ROSTER_SETS):
             blocked.append(Change("roster_changed", qid, {"title": title}))
@@ -89,25 +114,34 @@ def classify(old, new, old_settings, new_settings):
 
 
 def apply_acks(old, new, acks):
-    """확인받은 삭제를 hidden/deleted: true로 되살려 넣은 저장용 schema. 입력은 불변. 누락 ack면 ValueError."""
+    """저장용 schema: new에 빠진 old의 질문·선택지를 hidden/deleted: true로 되살린다. 입력은 불변.
+
+    이미 hidden/deleted인 항목이 new에서 빠진 경우는 ack 없이 보존한다(결과 보존).
+    여기서는 삭제 ack(option_removed/question_removed)만 강제하고 누락이면 ValueError.
+    made_required 등 나머지 needs_ack 종류는 호출자(API)가 직접 강제해야 한다.
+    """
     needs, _ = classify(old, new, {}, {})
     have = {(a["kind"], a["ref"]) for a in acks}
     missing = [c for c in needs if c.kind in ("option_removed", "question_removed") and (c.kind, c.ref) not in have]
     if missing:
         raise ValueError(f"확인되지 않은 변경: {[(c.kind, c.ref) for c in missing]}")
     out = copy.deepcopy(new)
-    oq, nq = _qmap(old), _qmap(out)
-    for c in needs:
-        if c.kind == "question_removed":
-            q = copy.deepcopy(oq[c.ref])
-            q["hidden"] = True
-            pid = next(p["id"] for p, x in iter_questions(old) if x["id"] == c.ref)
-            # 페이지째 사라졌으면 마지막 페이지에 붙인다
-            page = next((p for p in out["pages"] if p["id"] == pid), out["pages"][-1])
-            page["questions"].append(q)
-        elif c.kind == "option_removed":
-            qid, oid = c.ref.split("/")
-            o = copy.deepcopy(_opts(oq[qid])[oid])
-            o["deleted"] = True
-            nq[qid].setdefault("config", {}).setdefault("options", []).append(o)
+    nq = _qmap(out)
+    for page, q in iter_questions(old):
+        if q["id"] not in nq:
+            r = copy.deepcopy(q)
+            r["hidden"] = True
+            target = next((p for p in out["pages"] if p["id"] == page["id"]), None)
+            if target is None:  # 페이지째 사라졌으면 마지막 페이지, 페이지가 하나도 없으면 껍데기 페이지
+                if not out["pages"]:
+                    out["pages"].append({"id": page["id"], "title": page.get("title", ""), "questions": []})
+                target = out["pages"][-1]
+            target["questions"].append(r)
+            continue
+        have_o = _opts(nq[q["id"]])
+        for oid, o in _opts(q).items():
+            if oid not in have_o:
+                r = copy.deepcopy(o)
+                r["deleted"] = True
+                nq[q["id"]].setdefault("config", {}).setdefault("options", []).append(r)
     return out
