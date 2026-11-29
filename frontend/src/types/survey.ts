@@ -1,0 +1,292 @@
+// 설문 타입 — backend/app/services/survey_schema.py · survey_answers.py · survey_results.py 와 1:1.
+
+export type QuestionType =
+    | "single" | "multi" | "dropdown" | "people" | "rank" | "short" | "long" | "scale"
+    | "stars" | "date" | "time" | "grid" | "file" | "info" | "name";
+
+export interface SurveyOption {
+    id: string;            // o_xxxxxxxx
+    label: string;
+    goto?: string | null;  // 페이지 id 또는 "submit" (single/dropdown 만)
+    deleted?: boolean;
+}
+
+export type PeopleSourceKind = "COHORT" | "ATTENDEES" | "SAME_TEAM" | "STAFF" | "PICK";
+export type CountMode = "EXACT" | "MAX" | "MIN";
+
+/** 사람 고르기 질문 설정 = 순위 매기기의 people_source 와 같은 모양 */
+export interface PeopleConfig {
+    source: PeopleSourceKind;
+    session_id?: number | null;
+    pick_ids?: number[];
+    exclude_ids?: number[];
+    exclude_self?: boolean;
+    count_mode?: CountMode;
+    count?: number;
+}
+
+export interface TextValidate {
+    kind?: "phone" | "email" | "number" | null;
+    min?: number | null;
+    max?: number | null;
+    pattern?: string | null;
+}
+
+export interface GridItem { id: string; label: string }
+
+export interface RewardDefault { score?: number; reason?: string; count?: number }
+
+/** 질문 종류별 설정 — 해당 종류에 없는 칸은 비어 있다. */
+export interface QuestionConfig extends Partial<PeopleConfig> {
+    options?: SurveyOption[];
+    allow_other?: boolean;
+    shuffle?: boolean;
+    // multi
+    min?: number | null;
+    max?: number | null;
+    exact?: number | null;
+    // rank
+    people_source?: PeopleConfig | null;
+    top_n?: number | null;
+    reward?: RewardDefault | null;
+    // short / long / name
+    validate?: TextValidate | null;
+    // scale / stars
+    min_label?: string;
+    max_label?: string;
+    // date
+    with_year?: boolean;
+    // grid
+    rows?: GridItem[];
+    cols?: GridItem[];
+    row_required?: boolean;
+    multi_per_row?: boolean;
+    // file
+    accept?: "ANY" | "IMAGE" | "PDF";
+    max_files?: number | null;
+    max_mb?: number | null;
+}
+
+export interface SurveyQuestion {
+    id: string;            // q_xxxxxxxx
+    type: QuestionType;
+    title: string;
+    description?: string;
+    image?: string | null;
+    required?: boolean;
+    hidden?: boolean;
+    config: QuestionConfig;
+}
+
+export type PageNext = { type: "next" } | { type: "submit" } | { type: "page"; page_id: string };
+
+export interface SurveyPage {
+    id: string;            // p_xxxxxxxx
+    title?: string;
+    description?: string;
+    next?: PageNext;
+    questions: SurveyQuestion[];
+}
+
+export interface SurveySchema { pages: SurveyPage[] }
+
+// ── 답 형식 (clean_answers 가 돌려주는 값) ─────────────────────────────────
+
+export type AnswerValue =
+    | { text: string }                                // short long name
+    | { option: string } | { other: string }          // single dropdown
+    | { options: string[]; other?: string }           // multi
+    | { ids: number[] }                               // people
+    | { order: (string | number)[] }                  // rank (보기 id 또는 사람 id)
+    | { value: number }                               // scale stars
+    | { date: string }                                // YYYY-MM-DD
+    | { time: string }                                // HH:MM
+    | { rows: Record<string, string[]> }              // grid
+    | { file_ids: string[] };                         // file
+
+export type Answers = Record<string, AnswerValue>;
+
+export interface Candidate { id: number; name: string }
+
+// ── 설정·상태 ────────────────────────────────────────────────────────────
+
+export type Audience = "MEMBERS_STAFF" | "MEMBERS" | "ANYONE" | "SELECTED";
+export type Anonymity = "NAMED" | "ANON" | "ANON_STRICT";
+export type SurveyStatus = "DRAFT" | "SCHEDULED" | "OPEN" | "PAUSED" | "CLOSED";
+
+export interface SurveySettings {
+    audience: Audience;
+    audience_member_ids: number[];
+    audience_user_ids: number[];
+    anonymity: Anonymity;
+    opens_at: string | null;
+    closes_at: string | null;
+    max_responses: number | null;
+    remind_hours: number | null;
+    allow_edit: boolean;
+    one_per_person: boolean;
+    shuffle_questions: boolean;
+    show_progress: boolean;
+    confirm_message: string;
+    team_session_id: number | null;
+}
+
+/** GET /surveys/manage/{id} */
+export interface Survey extends SurveySettings {
+    id: number;
+    cohort_id: number;
+    title: string;
+    description: string;
+    status: SurveyStatus;
+    schema: SurveySchema;
+    schema_version: number;
+    preset_key: string | null;
+    public_token: string | null;
+    push_on_open: boolean;
+    snapshot?: unknown;
+    deleted_at?: string | null;
+    guest_uploads_blocked?: boolean;
+    response_count?: number;
+    editors?: string[];
+}
+
+/** GET /surveys/manage 목록 한 줄 */
+export interface SurveyListItem {
+    id: number;
+    title: string;
+    status: SurveyStatus;
+    opens_at: string | null;
+    closes_at: string | null;
+    created_at: string;
+    deleted_at: string | null;
+    response_count: number;
+    target_count: number | null;
+}
+
+/** PUT /surveys/manage/{id} 본문 (백엔드 alias: schema) */
+export interface SurveySaveBody {
+    base_version: number;
+    title: string;
+    description: string;
+    schema: SurveySchema;
+    settings: SurveySettings;
+    acks: { kind: string; ref: string }[];
+}
+
+export interface NeedsAck { kind: string; ref: string; detail: string; affected: number }
+export interface Blocked { kind: string; ref: string; detail: string }
+
+// ── 응답자 쪽 ────────────────────────────────────────────────────────────
+
+export interface MySurveyItem {
+    id: number;
+    title: string;
+    status: SurveyStatus;
+    closes_at: string | null;
+    answered: boolean;
+}
+export interface MySurveyList {
+    pending: MySurveyItem[];
+    answered: MySurveyItem[];
+    missed: MySurveyItem[];
+    pending_count: number;
+    nearest_close: string | null;
+}
+
+export interface MyResponse {
+    answers: Answers;
+    submitted_at: string | null;
+    updated_at: string | null;
+    edit_count: number;
+    guest_name?: string | null;
+}
+
+/** GET /surveys/me/{id} · GET /public/surveys/{token} */
+export interface RespondentSurvey {
+    id: number;
+    title: string;
+    description: string;
+    status: SurveyStatus;
+    closes_at: string | null;
+    anonymity: Anonymity;
+    allow_edit: boolean;
+    show_progress: boolean;
+    confirm_message: string;
+    can_submit: boolean;
+    schema: SurveySchema;
+    candidates: Record<string, Candidate[]>;
+    submitted: boolean | null;
+    my_response: MyResponse | null;
+    schema_version?: number;
+    name_required?: boolean;   // 공개 링크 전용
+}
+/** 공개 링크인데 로그인이 필요한 설문 */
+export interface PublicLoginRequired { login_required: true; title: string }
+
+/** 제출 422 본문 */
+export interface SubmitErrors { missing: string[]; invalid: Record<string, string> }
+
+// ── 결과 (survey_results.aggregate) ──────────────────────────────────────
+
+export interface RankRow {
+    key: string | number;
+    score: number;
+    first: number;
+    avg: number;
+    tie: boolean;
+    label?: string;
+}
+
+export interface QuestionResult {
+    id: string;
+    type: QuestionType;
+    title: string;
+    hidden: boolean;
+    n: number;
+    // single dropdown multi
+    options?: { id: string; label: string; count: number; deleted: boolean }[];
+    counts?: Record<string, number>;   // 선택지 id / 사람 id / 날짜·시간 → 수
+    deleted?: string[];
+    other?: string[];
+    // people · rank (SAME_TEAM): 팀 id → 사람 id → 표 수 / 순위표
+    by_team?: Record<string, Record<string, number> | RankRow[]>;
+    // rank
+    ranking?: RankRow[];
+    top_n?: number;
+    // scale stars
+    avg?: number | null;
+    dist?: Record<string, number>;
+    // short long name
+    answers?: string[];
+    // grid: 행 id → 열 id → 수
+    grid?: Record<string, Record<string, number>>;
+    // file
+    count?: number;
+}
+
+export interface SurveyResults {
+    status: SurveyStatus;
+    anonymity: Anonymity;
+    closes_at: string | null;
+    response_count: number;
+    target_count: number;
+    questions: Record<string, QuestionResult>;
+    names: { members: Record<string, string>; users: Record<string, string> };
+    teams: { id: number; name: string; member_count: number; response_count: number }[];
+    nonrespondents: { kind: "MEMBER" | "USER"; id: number; name: string }[];
+}
+
+// ── ID ───────────────────────────────────────────────────────────────────
+
+const B62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+/** `prefix_` + 8자 base62 (백엔드 ID 규칙 ^[pqo]_[A-Za-z0-9]{2,24}$) */
+export function newId(prefix: "p" | "q" | "o"): string {
+    let s = "";
+    while (s.length < 8) {
+        for (const b of crypto.getRandomValues(new Uint8Array(16))) {
+            if (b < 248 && s.length < 8) s += B62[b % 62]; // 248 = 62*4 — 치우침 없이
+        }
+    }
+    return `${prefix}_${s}`;
+}

@@ -1,0 +1,210 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { isAxiosError } from "axios";
+import { toast } from "sonner";
+import api from "@/lib/api";
+import memberApi from "@/lib/memberApi";
+import publicApi from "@/lib/publicApi";
+import type {
+    Answers, Blocked, MySurveyList, NeedsAck, PublicLoginRequired, RespondentSurvey, Survey, SurveyListItem,
+    SurveyResults, SurveySaveBody,
+} from "@/types/survey";
+
+const M = "/surveys/manage";
+
+export const surveyKeys = {
+    all: ["surveys"] as const,
+    list: (status?: string) => ["surveys", "list", status ?? "ALL"] as const,
+    one: (id: number) => ["surveys", "one", id] as const,
+    results: (id: number) => ["surveys", "results", id] as const,
+    mine: () => ["surveys", "me"] as const,
+    mineOne: (id: number) => ["surveys", "me", id] as const,
+    pub: (token: string) => ["surveys", "public", token] as const,
+};
+
+export function apiErrorMessage(e: unknown, fallback = "문제가 생겼어요. 잠시 뒤 다시 해주세요."): string {
+    const d = isAxiosError(e) ? e.response?.data?.detail : null;
+    if (typeof d === "string") return d;
+    if (Array.isArray(d) && typeof d[0] === "string") return d.join("\n");
+    return fallback;
+}
+
+// ── 운영진 ───────────────────────────────────────────────────────────────
+
+/** status: DRAFT·SCHEDULED·OPEN·PAUSED·CLOSED·TRASH, 비우면 휴지통 빼고 전부 */
+export function useManageSurveys(status?: string) {
+    return useQuery({
+        queryKey: surveyKeys.list(status),
+        queryFn: async () => (await api.get<SurveyListItem[]>(M, { params: status ? { status } : {} })).data,
+    });
+}
+
+export function useSurvey(id: number | undefined) {
+    return useQuery({
+        queryKey: surveyKeys.one(id ?? 0),
+        enabled: !!id,
+        queryFn: async () => (await api.get<Survey>(`${M}/${id}`)).data,
+    });
+}
+
+export function useCreateSurvey() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: async (body: { preset_key?: string; copy_from?: number }) => (await api.post<Survey>(M, body)).data,
+        onSuccess: () => qc.invalidateQueries({ queryKey: ["surveys", "list"] }),
+        onError: (e) => toast.error(apiErrorMessage(e)),
+    });
+}
+
+export interface SaveHandlers {
+    /** 응답이 있는 설문을 고쳐서 확인이 필요한 변경 — 확인받은 뒤 acks 를 넣어 다시 저장 */
+    onNeedsAck?: (needs: NeedsAck[]) => void;
+    /** 응답이 있어 아예 못 바꾸는 변경 */
+    onBlocked?: (blocked: Blocked[]) => void;
+    /** 다른 운영진이 먼저 저장함 (base_version 이 낡음) — 최신 version 을 알려준다 */
+    onConflict?: (latestVersion?: number) => void;
+}
+
+/** 저장 (PUT). 409/422 는 콜백으로 넘기고, 그 외 오류만 토스트. */
+export function useSaveSurvey(id: number, h: SaveHandlers = {}) {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: async (body: SurveySaveBody) => (await api.put<Survey>(`${M}/${id}`, body)).data,
+        onSuccess: (s) => {
+            qc.setQueryData(surveyKeys.one(id), (old: Survey | undefined) => (old ? { ...old, ...s } : s));
+            qc.invalidateQueries({ queryKey: ["surveys", "list"] });
+        },
+        onError: (e) => {
+            const r = isAxiosError(e) ? e.response : undefined;
+            if (r?.status === 409 && Array.isArray(r.data?.needs_ack)) return h.onNeedsAck?.(r.data.needs_ack);
+            if (r?.status === 409 && typeof r.data?.version === "number") return h.onConflict?.(r.data.version);
+            if (r?.status === 422 && Array.isArray(r.data?.blocked)) return h.onBlocked?.(r.data.blocked);
+            toast.error(apiErrorMessage(e));
+        },
+    });
+}
+
+export type SurveyAction =
+    | "open" | "schedule" | "unschedule" | "pause" | "close" | "reopen"
+    | "refresh-snapshot" | "guest-uploads" | "restore" | "remind";
+
+/** 상태 바꾸기 등 POST 한 방짜리. body 예: open {push}, schedule {opens_at, push}, reopen {closes_at} */
+export function useSurveyAction(id: number, action: SurveyAction) {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: async (body?: Record<string, unknown>) => (await api.post(`${M}/${id}/${action}`, body ?? {})).data,
+        onSuccess: () => qc.invalidateQueries({ queryKey: surveyKeys.all }),
+        onError: (e) => toast.error(apiErrorMessage(e)),
+    });
+}
+
+export function useDeleteSurvey() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: async (id: number) => { await api.delete(`${M}/${id}`); },
+        onSuccess: () => qc.invalidateQueries({ queryKey: surveyKeys.all }),
+        onError: (e) => toast.error(apiErrorMessage(e)),
+    });
+}
+
+export function useSurveyResults(id: number | undefined) {
+    return useQuery({
+        queryKey: surveyKeys.results(id ?? 0),
+        enabled: !!id,
+        queryFn: async () => (await api.get<SurveyResults>(`${M}/${id}/results`)).data,
+    });
+}
+
+// ── 기수원·운영진(응답자) ─────────────────────────────────────────────────
+
+export function useMySurveys() {
+    return useQuery({
+        queryKey: surveyKeys.mine(),
+        queryFn: async () => (await memberApi.get<MySurveyList>("/surveys/me")).data,
+    });
+}
+
+export function useMySurvey(id: number | undefined) {
+    return useQuery({
+        queryKey: surveyKeys.mineOne(id ?? 0),
+        enabled: !!id,
+        queryFn: async () => (await memberApi.get<RespondentSurvey>(`/surveys/me/${id}`)).data,
+    });
+}
+
+/** 제출·수정 (PUT). 422({missing, invalid}) 는 호출한 쪽이 error 로 받아 화면에 표시 — submitErrors() 참고 */
+export function useSubmitResponse(id: number) {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: async (answers: Answers) =>
+            (await memberApi.put<{ ok: true; confirm_message: string }>(`/surveys/me/${id}/response`, { answers })).data,
+        onSuccess: () => qc.invalidateQueries({ queryKey: surveyKeys.mine() }),
+    });
+}
+
+/** 제출 오류에서 {missing, invalid} 꺼내기 — 422 가 아니면 null */
+export function submitErrors(e: unknown): { missing: string[]; invalid: Record<string, string> } | null {
+    const r = isAxiosError(e) ? e.response : undefined;
+    return r?.status === 422 && r.data && "missing" in r.data ? r.data : null;
+}
+
+/** 첨부 올리기 (제출 전). 응답자 화면의 SurveyFileContext 로 파일 질문에 넘겨준다. */
+export async function uploadSurveyFile(id: number, questionId: string, file: File) {
+    const fd = new FormData();
+    fd.append("question_id", questionId);
+    fd.append("file", file);
+    return (await memberApi.post<{ id: string; name: string; size: number }>(`/surveys/me/${id}/files`, fd, {
+        headers: { "Content-Type": "multipart/form-data" }, timeout: 0,
+    })).data;
+}
+
+// ── 공개 링크 (계정 없음) ─────────────────────────────────────────────────
+
+const GUEST_KEY = (token: string) => `survey_guest:${token}`;
+
+/** 이 기기의 게스트 토큰 — 없으면 만든다 (base64url 43자). localStorage 를 못 쓰면 이번 탭 동안만 유지. */
+const _mem = new Map<string, string>();
+export function getGuestToken(publicToken: string): string {
+    try {
+        const old = localStorage.getItem(GUEST_KEY(publicToken));
+        if (old && old.length >= 32) return old;
+    } catch { /* 저장소 막힘 */ }
+    let t = _mem.get(publicToken);
+    if (!t) {
+        const bin = String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)));
+        t = btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+        _mem.set(publicToken, t);
+    }
+    try { localStorage.setItem(GUEST_KEY(publicToken), t); } catch { /* 저장소 막힘 */ }
+    return t;
+}
+
+export function usePublicSurvey(token: string | undefined) {
+    return useQuery({
+        queryKey: surveyKeys.pub(token ?? ""),
+        enabled: !!token,
+        queryFn: async () => (await publicApi.get<RespondentSurvey | PublicLoginRequired>(
+            `/surveys/${token}`, { headers: { "X-Guest-Token": getGuestToken(token!) } })).data,
+    });
+}
+
+/** 공개 링크 제출 — guest_token 은 본문, 이름은 실명 설문일 때만 */
+export function useSubmitPublicResponse(token: string) {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: async (v: { answers: Answers; guest_name?: string }) =>
+            (await publicApi.put<{ ok: true; confirm_message: string }>(`/surveys/${token}/response`, {
+                answers: v.answers, guest_name: v.guest_name, guest_token: getGuestToken(token),
+            }, { headers: { "X-Guest-Token": getGuestToken(token) } })).data,
+        onSuccess: () => qc.invalidateQueries({ queryKey: surveyKeys.pub(token) }),
+    });
+}
+
+export async function uploadPublicSurveyFile(token: string, questionId: string, file: File) {
+    const fd = new FormData();
+    fd.append("question_id", questionId);
+    fd.append("guest_token", getGuestToken(token));
+    fd.append("file", file);
+    return (await publicApi.post<{ id: string; name: string; size: number }>(`/surveys/${token}/files`, fd, {
+        headers: { "Content-Type": "multipart/form-data", "X-Guest-Token": getGuestToken(token) }, timeout: 0,
+    })).data;
+}
