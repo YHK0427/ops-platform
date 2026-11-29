@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { Link, Navigate, useParams } from "react-router-dom";
+import { Link, Navigate, useParams, useSearchParams } from "react-router-dom";
 import { LogIn } from "lucide-react";
 import { SurveyAnswerFlow } from "@/components/survey/answer/SurveyAnswerFlow";
 import { SurveyFileContext } from "@/components/survey/questions/common";
@@ -14,14 +14,18 @@ export default function PublicSurvey() {
     const submit = useSubmitPublicResponse(token);
     const file = useMemo(() => ({ upload: (qid: string, f: File) => uploadPublicSurveyFile(token, qid, f) }), [token]);
     const d = q.data;
+    const guest = useSearchParams()[0].get("guest") === "1";
 
     if (q.isLoading) return <div className="flex min-h-dvh items-center justify-center bg-gray-50 text-sm text-gray-400">불러오는 중…</div>;
     if (!d) {
         return <p className="min-h-dvh bg-gray-50 px-6 py-24 text-center text-sm text-gray-500">{apiErrorMessage(q.error, "설문을 찾을 수 없어요.")}</p>;
     }
-    // 로그인한 사람은 계정으로 답한다 (이름 자동·팀 찾기·1인 1회)
-    if (getMemberToken()) return <Navigate to={`/member/surveys/${d.id}`} replace />;
-    if (getToken()) return <Navigate to={`/surveys/${d.id}/answer`} replace />;
+    // 로그인한 사람은 계정으로 답한다 (이름 자동·팀 찾기·1인 1회). ?guest=1 이면 계정 없이(다른 기수 계정 등).
+    // 누구나 설문이면 from 을 넘겨, 계정 화면이 막히면(다른 기수·대상 아님) "링크로 답하기"로 돌아올 수 있게.
+    if (!guest && (getMemberToken() || getToken())) {
+        const from = "login_required" in d ? "" : `?from=${encodeURIComponent(token)}`;
+        return <Navigate to={getMemberToken() ? `/member/surveys/${d.id}${from}` : `/surveys/${d.id}/answer${from}`} replace />;
+    }
     if ("login_required" in d) {
         return (
             <div className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-gray-50 px-6 text-center">

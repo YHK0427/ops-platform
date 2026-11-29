@@ -14,9 +14,9 @@ interface CohortChoice {
 export default function LoginPage() {
     const { login, verifyTotp, totpPending, cancelTotp } = useAuth();
     const navigate = useNavigate();
-    // 설문 링크(/f/…)에서 로그인하러 왔으면 끝나고 그 링크로 돌아간다 — 다른 주소는 받지 않는다
+    // 설문 링크(/f/…)·설문 화면(/member/surveys/…)에서 로그인하러 왔으면 끝나고 그리로 돌아간다 — 다른 주소는 받지 않는다
     const next = useSearchParams()[0].get("next");
-    const back = next && /^\/f\/[\w-]+$/.test(next) ? next : null;
+    const back = next && /^(\/f\/[\w-]+|\/member\/surveys\/\d+)$/.test(next) ? next : null;
     const [username, setUsername] = useState("");
     const [password, setPassword] = useState("");
     const [totpCode, setTotpCode] = useState("");

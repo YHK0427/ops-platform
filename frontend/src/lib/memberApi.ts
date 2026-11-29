@@ -74,8 +74,10 @@ memberApi.interceptors.response.use(
             if (error.response?.status === 401) endMemberPreview();
         } else if (error.response?.status === 401) {
             setMemberToken(null);
-            if (isMemberPortalPath(window.location.pathname)) {
-                window.location.href = "/login";
+            const path = window.location.pathname;
+            if (isMemberPortalPath(path)) {
+                // 설문 화면이면 로그인 뒤 그 설문으로 돌아온다 (LoginPage 가 next 를 엄격히 검사)
+                window.location.href = /^\/member\/surveys\/\d+$/.test(path) ? `/login?next=${encodeURIComponent(path)}` : "/login";
             }
         }
         return Promise.reject(error);

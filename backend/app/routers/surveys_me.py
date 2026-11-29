@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.deps import get_db, get_respondent
 from app.models import Member, Survey, SurveyFile, SurveyParticipation, SurveyResponse, User
 from app.services.portal_excuse import sniff_type
+from app.services.survey_access import VISIBLE as _VISIBLE, in_audience as _in_audience, rid as _rid, view_rng
 from app.services.survey_answers import AnswerError, clean_answers
 from app.services.survey_identity import anon_key
 from app.services.survey_roster import candidates_for, team_of
@@ -22,25 +23,11 @@ router = APIRouter(prefix="/surveys/me", tags=["surveys-me"])
 _DIR = "/app/files/uploads/survey"
 _BLOCKED_EXT = {".exe", ".bat", ".cmd", ".msi", ".sh", ".ps1", ".apk", ".dll", ".js", ".vbs", ".scr", ".com", ".jar",
                 ".hta", ".pif", ".cpl", ".wsf", ".lnk", ".reg", ".msp", ".jse"}
-_VISIBLE = ("OPEN", "PAUSED", "CLOSED")
 _IMG = ("image/png", "image/jpeg", "image/gif", "image/webp")
 
 
 def _now():
     return datetime.now(timezone.utc)
-
-
-def _rid(ctx):
-    if ctx.kind == "GUEST":  # 계정 없는 응답자 — 식별자는 브라우저 토큰의 해시
-        return ctx.guest_hash
-    return ctx.member_id if ctx.kind == "MEMBER" else ctx.user_id
-
-
-def _in_audience(s, ctx) -> bool:
-    if s.audience == "ANYONE":
-        return True
-    aud = (s.snapshot or {}).get("audience") or {}
-    return _rid(ctx) in aud.get("member_ids" if ctx.kind == "MEMBER" else "user_ids", [])
 
 
 def _is_open(s) -> bool:
@@ -161,7 +148,8 @@ async def get_my_survey(sid: int, db: AsyncSession = Depends(get_db), ctx=Depend
     d = {"id": s.id, "title": s.title, "description": s.description, "status": s.status, "closes_at": s.closes_at,
          "anonymity": s.anonymity, "allow_edit": s.allow_edit, "show_progress": s.show_progress,
          "confirm_message": s.confirm_message, "schema_version": s.schema_version, "can_submit": _is_open(s),
-         "schema": respondent_view(s.schema, s.shuffle_questions), "candidates": await _candidate_names(db, s, ctx)}
+         "schema": respondent_view(s.schema, s.shuffle_questions, view_rng(s, f"{ctx.kind}:{_rid(ctx)}")),
+         "candidates": await _candidate_names(db, s, ctx)}
     if s.anonymity != "NAMED" and ctx.preview:  # 운영진 미리보기로 익명 응답자의 답을 엿보지 못하게
         d["submitted"], d["my_response"] = None, None
     elif s.anonymity == "ANON_STRICT":  # 내 답은 찾을 수 없다 — 냈는지만

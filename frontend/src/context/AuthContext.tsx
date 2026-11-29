@@ -123,6 +123,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // 같은 기기 공용 사용 대비 — 토큰 비우기 전에 푸시 구독 정리(인증 필요).
         await unsubscribePush(api, { subscribePath: "/notifications/ops/subscribe" });
         try { await api.delete("/auth/logout"); } catch { /* ignore */ }
+        // 운영진이 설문에 쓰던 답(survey_draft:u{아이디}:*)도 지운다
+        try { Object.keys(localStorage).filter((k) => k.startsWith("survey_draft:u")).forEach((k) => localStorage.removeItem(k)); } catch { /* 저장소 막힘 */ }
         setToken(null);
         setUser(null);
         window.location.href = "/login";

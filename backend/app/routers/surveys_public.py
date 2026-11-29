@@ -8,7 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.deps import get_db, get_real_ip
 from app.models import Survey
-from app.routers.surveys_me import _VISIBLE, _is_open, _my_response, save_response, store_upload
+from app.routers.surveys_me import _is_open, _my_response, save_response, store_upload
+from app.services.survey_access import VISIBLE as _VISIBLE, view_rng
 from app.services.survey_answers import RespondentCtx
 from app.services.survey_guard import guard_request, guard_upload
 from app.services.survey_identity import guest_hash
@@ -51,7 +52,10 @@ async def get_public(token: str, request: Request, db: AsyncSession = Depends(ge
     d = {"id": s.id, "title": s.title, "description": s.description, "status": s.status, "closes_at": s.closes_at,
          "anonymity": s.anonymity, "allow_edit": s.allow_edit, "show_progress": s.show_progress,
          "confirm_message": s.confirm_message, "can_submit": _is_open(s), "name_required": s.anonymity == "NAMED",
-         "schema": respondent_view(s.schema, s.shuffle_questions), "candidates": {},
+         # 섞기 순서는 기기 토큰마다 고정 (다시 불러와도 같은 순서)
+         "schema": respondent_view(s.schema, s.shuffle_questions, view_rng(
+             s, guest_hash(x_guest_token) if x_guest_token and 16 <= len(x_guest_token) <= 128 else "guest")),
+         "candidates": {},
          "submitted": None, "my_response": None}
     if x_guest_token and 16 <= len(x_guest_token) <= 128 and s.anonymity != "ANON_STRICT":  # 이상한 토큰은 무시
         r = await _my_response(db, s, _ctx(s, x_guest_token, None, ip))

@@ -197,7 +197,9 @@ def respondent_view(schema, shuffle_questions=False, rng=None):
                 cfg["options"] = [o for o in cfg["options"] if not o.get("deleted")]
                 if cfg.get("shuffle"):
                     rng.shuffle(cfg["options"])
-        if shuffle_questions:
+        # 분기 질문이 2개 이상인 페이지는 섞지 않는다 — walk_path 는 저장된 순서로 '마지막 goto 우선'을 정해서
+        # 화면 순서가 바뀌면 응답자가 본 것과 다른 페이지로 간다 (못 본 질문이 필수 누락으로 422).
+        if shuffle_questions and len({q["id"] for q, _ in _live_gotos(page)}) < 2:
             rng.shuffle(qs)
         page["questions"] = qs
     return out

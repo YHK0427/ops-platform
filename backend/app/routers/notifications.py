@@ -33,7 +33,7 @@ from app.models import (
     Announcement, AnnouncementComment, AnnouncementReaction, AnnouncementRead,
     Member, PushSubscription, Survey, User,
 )
-from app.routers.surveys_me import _VISIBLE as _SURVEY_VISIBLE, _in_audience
+from app.services.survey_access import can_answer
 from app.services.survey_answers import RespondentCtx
 from app.services.survey_schema import iter_questions, respondent_view
 from app.services.push import resolve_subscription_ids
@@ -281,7 +281,7 @@ async def _attach_read_counts(db: AsyncSession, anns: list, cohort_id: int) -> N
 
 
 async def _attach_survey(db: AsyncSession, anns: list, ctx: RespondentCtx) -> None:
-    """붙은 설문 요약을 transient 속성으로. is_target 은 설문 응답 API 와 같은 규칙(_in_audience)으로 본다."""
+    """붙은 설문 요약을 transient 속성으로. is_target = 응답 API(/surveys/me/{id})가 이 사람에게 열어 주는가."""
     ids = {a.survey_id for a in anns if a.survey_id}
     rows = {s.id: s for s in (await db.execute(select(Survey).where(Survey.id.in_(ids)))).scalars()} if ids else {}
     for a in anns:
@@ -290,12 +290,11 @@ async def _attach_survey(db: AsyncSession, anns: list, ctx: RespondentCtx) -> No
             a.survey = None
             continue
         qs = [q for _, q in iter_questions(respondent_view(s.schema)) if q.get("type") != "info"]
-        live = s.status in _SURVEY_VISIBLE and s.snapshot is not None and not s.deleted_at
         a.survey = {
             "id": s.id, "title": s.title, "status": s.status, "closes_at": s.closes_at,
             "deleted": s.deleted_at is not None, "question_count": len(qs),
             "single_question": qs[0] if len(qs) == 1 else None,
-            "is_target": live and _in_audience(s, ctx),
+            "is_target": can_answer(s, ctx),
         }
 
 
@@ -785,7 +784,9 @@ async def list_announcements(
     await _attach_reactions(db, anns, viewer_user_id=urow.id if urow else None)
     await _attach_read_counts(db, anns, cohort_id)
     _attach_share(anns)
-    await _attach_survey(db, anns, RespondentCtx(kind="USER", user_id=urow.id if urow else None, cohort_id=cohort_id))
+    # 운영진 응답 API(get_respondent)는 계정의 기수(users.cohort_id)로 설문을 찾는다 — 같은 기준
+    await _attach_survey(db, anns, RespondentCtx(kind="USER", user_id=urow.id if urow else None,
+                                                 cohort_id=urow.cohort_id if urow else None))
     return anns
 
 

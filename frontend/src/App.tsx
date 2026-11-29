@@ -146,8 +146,11 @@ function MemberGuard() {
   if (isLoading) return <LoadingFallback />;
   if (!member) {
     // 설문 푸시는 운영진에게도 /member/surveys/:id 로 간다 — 운영진 로그인이면 운영진 응답 화면으로
-    const sv = window.location.pathname.match(/^\/member\/surveys\/(\d+)$/);
-    return <Navigate to={sv && getToken() ? `/surveys/${sv[1]}/answer` : "/login"} replace />;
+    // 아니면 로그인 뒤 이 설문으로 돌아오게 (만료된 토큰으로 링크·푸시를 연 경우)
+    const { pathname, search } = window.location;
+    const sv = pathname.match(/^\/member\/surveys\/(\d+)$/);
+    if (sv && getToken()) return <Navigate to={`/surveys/${sv[1]}/answer${search}`} replace />;
+    return <Navigate to={sv ? `/login?next=${encodeURIComponent(pathname)}` : "/login"} replace />;
   }
   return <Outlet />;
 }

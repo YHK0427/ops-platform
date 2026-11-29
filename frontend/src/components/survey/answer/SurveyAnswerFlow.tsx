@@ -7,7 +7,6 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { registry } from "@/components/survey/questions/registry";
 import { ErrorText, type AnswerProps } from "@/components/survey/questions/common";
-import { peopleCap } from "@/components/survey/questions/people";
 import { apiErrorMessage, submitErrors } from "@/hooks/useSurveys";
 import type { AnswerValue, Answers, Candidate, RespondentSurvey, SurveyQuestion, SurveySchema } from "@/types/survey";
 
@@ -125,6 +124,11 @@ export function answerText(q: SurveyQuestion, v: AnswerValue | undefined, cands:
 const REQUIRED = "필수 문항이에요";
 
 /** 이 페이지에서 다음으로 넘기기 전에 볼 것 — 필수, 사람 수. 나머지 검사는 서버가 422 로 알려준다. */
+/** 사람 수 규칙 — 서버 _check_count 와 같게: 방식·인원이 둘 다 있어야 검사 (없으면 제한 없음) */
+function countRule(cfg: SurveyQuestion["config"]): { mode: "EXACT" | "MAX" | "MIN"; n: number } | null {
+    return cfg.count_mode && typeof cfg.count === "number" ? { mode: cfg.count_mode, n: cfg.count } : null;
+}
+
 function pageErrors(qs: SurveyQuestion[], answers: Answers): Record<string, string> {
     const out: Record<string, string> = {};
     for (const q of qs) {
@@ -133,9 +137,9 @@ function pageErrors(qs: SurveyQuestion[], answers: Answers): Record<string, stri
         if (isEmpty(v)) {
             if (q.required) out[q.id] = REQUIRED;
         } else if (q.type === "people" && v && "ids" in v) {
-            const c = q.config.count ?? 1, mode = q.config.count_mode ?? "EXACT";
-            if (mode === "EXACT" && v.ids.length !== c) out[q.id] = `${c}명을 골라주세요`;
-            if (mode === "MIN" && v.ids.length < c) out[q.id] = `${c}명 이상 골라주세요`;
+            const r = countRule(q.config);
+            if (r?.mode === "EXACT" && v.ids.length !== r.n) out[q.id] = `${r.n}명을 골라주세요`;
+            if (r?.mode === "MIN" && v.ids.length < r.n) out[q.id] = `${r.n}명 이상 골라주세요`;
         }
     }
     return out;
@@ -145,11 +149,12 @@ function pageErrors(qs: SurveyQuestion[], answers: Answers): Record<string, stri
 
 function TeamPick({ q, value, onChange, candidates = [], error }: AnswerProps) {
     const ids = (value && "ids" in value ? value.ids : []) as number[];
-    const cap = peopleCap(q.config);
+    const r = countRule(q.config);
+    const cap = r && r.mode !== "MIN" ? r.n : null;
     const one = cap === 1;
     const full = cap !== null && ids.length >= cap;
-    const n = q.config.count ?? 1;
-    const how = { EXACT: `${n}명`, MAX: `최대 ${n}명`, MIN: `${n}명 이상` }[q.config.count_mode ?? "EXACT"];
+    const how = r ? { EXACT: `${r.n}명`, MAX: `최대 ${r.n}명`, MIN: `${r.n}명 이상` }[r.mode] : "원하는 만큼";
+    const self = !!q.config.exclude_self; // 서버 기본값 false 와 같게
     const toggle = (id: number) => {
         const on = ids.includes(id);
         const next = on ? ids.filter((x) => x !== id) : one ? [id] : full ? ids : [...ids, id];
@@ -158,7 +163,7 @@ function TeamPick({ q, value, onChange, candidates = [], error }: AnswerProps) {
     return (
         <div className="space-y-2.5">
             <p className="text-[13px] text-gray-500">
-                {q.config.exclude_self !== false ? "나를 뺀 팀원" : "팀원"} 중 {how}
+                {self ? "나를 뺀 팀원" : "팀원"} 중 {how}
                 {!one && <span className="ml-1 font-semibold tabular-nums text-gray-800">· {ids.length}{cap !== null ? ` / ${cap}` : ""}</span>}
             </p>
             <div role={one ? "radiogroup" : "group"} aria-label="팀원" className="grid grid-cols-2 gap-2.5">
@@ -179,7 +184,7 @@ function TeamPick({ q, value, onChange, candidates = [], error }: AnswerProps) {
                 })}
             </div>
             {!candidates.length && <p className="py-3 text-center text-sm text-gray-400">같이 고를 팀원이 없어요</p>}
-            <p className="text-xs leading-relaxed text-gray-500">이름·팀을 묻지 않아요. 로그인 정보로 내 팀을 찾고, 나는 후보에서 자동으로 빠져요.</p>
+            <p className="text-xs leading-relaxed text-gray-500">이름·팀을 묻지 않아요. 로그인 정보로 내 팀을 찾아요{self ? ", 나는 후보에서 자동으로 빠져요" : ""}.</p>
             <ErrorText error={error} />
         </div>
     );
@@ -252,17 +257,22 @@ export function SurveyAnswerFlow({ survey, onSubmit, onReload, draftKey, nameFie
     const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const dirty = useRef(false);
 
-    // 쓰던 답 1초 뒤 저장
+    // 쓰던 답 1초 뒤 저장. 1초 안에 화면을 떠나도(닫기·뒤로) 아직 안 쓴 답은 떠날 때 쓴다.
+    const pending = useRef<(() => void) | null>(null);
     useEffect(() => {
         if (!dirty.current) return;
-        clearTimeout(saveTimer.current);
-        saveTimer.current = setTimeout(() => {
+        const write = () => {
+            pending.current = null;
             try { localStorage.setItem(draftKey, JSON.stringify({ answers, guestName })); } catch { /* 저장소 막힘 */ }
-        }, 1000);
-        return () => clearTimeout(saveTimer.current);
+        };
+        pending.current = write;
+        clearTimeout(saveTimer.current);
+        saveTimer.current = setTimeout(write, 1000);
     }, [answers, guestName, draftKey]);
+    useEffect(() => () => { clearTimeout(saveTimer.current); pending.current?.(); }, []);
     const clearDraft = () => {
         clearTimeout(saveTimer.current);
+        pending.current = null;
         dirty.current = false;
         try { localStorage.removeItem(draftKey); } catch { /* 저장소 막힘 */ }
     };
@@ -292,6 +302,11 @@ export function SurveyAnswerFlow({ survey, onSubmit, onReload, draftKey, nameFie
         } else if (errors.guest_name) {
             setHistory(path.slice(0, 1));
             scrollTo.current = "guest_name";
+        } else if (!errors._) {
+            // 지금 경로의 어느 질문에도 맞지 않는 오류 (설문이 바뀌어 질문이 사라짐 등) — 처음부터 다시 보게
+            toast.info("설문이 바뀌었어요 — 처음부터 다시 확인해 주세요");
+            setHistory(path.slice(0, 1));
+            window.scrollTo({ top: 0 });
         }
     }, [jump, survey, schema, answers, errors, pages]);
 

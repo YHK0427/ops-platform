@@ -168,3 +168,34 @@ def test_survey_settings_rejects_bad_values():
     for bad in ({"audience": "X"}, {"anonymity": "x"}, {"remind_hours": 0}, {"max_responses": 0}):
         with pytest.raises(ValidationError):
             SurveySettings(**bad)
+
+
+def _branch_page():
+    """분기 질문 2개 + 일반 질문 4개 — 섞으면 '마지막 goto 우선'이 달라질 수 있는 페이지."""
+    def single(qid, oid, goto):
+        return q(qid, "single", options=[{"id": oid, "label": "x", "goto": goto}])
+    return page("p_aa", [single("q_g1", "o_g1", "p_cc"), q("q_a1"), q("q_a2"), q("q_a3"), q("q_a4"),
+                         single("q_g2", "o_g2", "submit")])
+
+
+def test_respondent_view_keeps_order_of_page_with_two_branch_questions():
+    import random
+    from app.services.survey_schema import respondent_view
+    s = {"pages": [_branch_page(), page("p_bb", [q(f"q_b{i}") for i in range(6)])]}
+    for seed in range(20):
+        v = respondent_view(s, True, random.Random(seed))
+        assert [x["id"] for x in v["pages"][0]["questions"]] == [x["id"] for x in s["pages"][0]["questions"]]
+    orders = {tuple(x["id"] for x in respondent_view(s, True, random.Random(seed))["pages"][1]["questions"])
+              for seed in range(20)}
+    assert len(orders) > 1  # 분기 없는 페이지는 섞인다
+
+
+def test_view_rng_same_respondent_same_order():
+    from types import SimpleNamespace
+    from app.services.survey_access import view_rng
+    from app.services.survey_schema import respondent_view
+    s = {"pages": [page("p_bb", [q(f"q_b{i}") for i in range(8)])]}
+    ids = lambda who: [x["id"] for x in respondent_view(
+        s, True, view_rng(SimpleNamespace(id=7, schema_version=3), who))["pages"][0]["questions"]]
+    assert ids("MEMBER:5") == ids("MEMBER:5")  # 다시 불러와도 같은 순서
+    assert len({tuple(ids(f"MEMBER:{m}")) for m in range(10)}) > 1  # 사람마다는 다르게

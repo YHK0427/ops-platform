@@ -91,6 +91,8 @@ export function MemberAuthProvider({ children }: { children: React.ReactNode }) 
         // DELETE 는 인증이 필요하므로 토큰을 비우기 전에 호출한다.
         await unsubscribePush(memberApi, { subscribePath: "/notifications/subscribe" });
         memberApi.post("/auth/member-logout").catch(() => {});
+        // 같은 기기 다음 사람이 설문에 쓰던 답(survey_draft:m{id}:*)을 보지 않게
+        try { Object.keys(localStorage).filter((k) => k.startsWith("survey_draft:m")).forEach((k) => localStorage.removeItem(k)); } catch { /* 저장소 막힘 */ }
         setMemberToken(null);
         mePromise = null;
         setMember(null);

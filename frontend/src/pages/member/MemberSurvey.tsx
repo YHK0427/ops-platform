@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { X } from "lucide-react";
 import { SurveyAnswerFlow, memberDraftKey } from "@/components/survey/answer/SurveyAnswerFlow";
 import { SurveyFileContext } from "@/components/survey/questions/common";
@@ -20,6 +20,7 @@ function SurveyAnswerPage({ staff, draftKey, name, onLogout, home, list }: PageP
     const { id } = useParams<{ id: string }>();
     const sid = Number(id);
     const nav = useNavigate();
+    const from = useSearchParams()[0].get("from");
     const q = useMySurvey(sid, staff);
     const submit = useSubmitResponse(sid, staff);
     const file = useMemo(() => ({ upload: (qid: string, f: File) => uploadSurveyFile(sid, qid, f, staff) }), [sid, staff]);
@@ -33,7 +34,14 @@ function SurveyAnswerPage({ staff, draftKey, name, onLogout, home, list }: PageP
                 <header className="flex h-14 items-center border-b border-gray-200 bg-white pl-1">
                     <button type="button" aria-label="닫기" onClick={close} className="flex h-11 w-11 items-center justify-center"><X className="h-5 w-5" /></button>
                 </header>
-                <p className="px-6 py-24 text-center text-sm text-gray-500">{apiErrorMessage(q.error, "설문을 불러오지 못했어요.")}</p>
+                <p className="px-6 pt-24 text-center text-sm text-gray-500">{apiErrorMessage(q.error, "설문을 불러오지 못했어요.")}</p>
+                {/* 누구나 링크(/f/…)로 왔는데 이 계정으로는 못 여는 설문(다른 기수·대상 아님) — 계정 없이 답하기 */}
+                {from && (
+                    <button type="button" onClick={() => nav(`/f/${encodeURIComponent(from)}?guest=1`, { replace: true })}
+                        className="mx-auto mt-5 h-12 rounded-2xl bg-rose-600 px-6 font-bold text-white">
+                        링크로 답하기
+                    </button>
+                )}
             </div>
         );
     }
