@@ -40,6 +40,8 @@ _TABLE_LABELS_KO = {
     "scoring_participants": "심사참가자", "scoring_scores": "심사점수", "scoring_ranks": "심사순위",
     "scoring_comments": "심사총평", "scoring_deduction_rules": "감점규정", "scoring_deductions": "감점적용",
     "dev_feedback": "버그기능요청", "dev_feedback_images": "버그기능요청이미지",
+    "surveys": "설문", "survey_responses": "설문 응답", "survey_participations": "설문 참여",
+    "survey_files": "설문 파일", "survey_rewards": "설문 상점",
     "auth_events": "로그인기록",
     "client_events": "클라이언트이벤트",
 }

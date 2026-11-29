@@ -3,7 +3,9 @@ from sqlalchemy import (
     Integer, Numeric, String, Text, UniqueConstraint, func, text,
     TIMESTAMP,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+import uuid
+
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import relationship
 
 from app.database import Base
@@ -668,12 +670,145 @@ class Announcement(Base):
     # 제목/본문이 실제로 바뀐 시각. 대상 변경이나 태그 수정으로는 안 움직인다 —
     # 이 값보다 이전에 읽은 사람은 '안 읽음'으로 되돌려 다시 읽게 한다.
     content_updated_at = Column(TIMESTAMP(timezone=True), server_default=func.now(), nullable=True)
+    survey_id = Column(Integer, ForeignKey("surveys.id", ondelete="SET NULL"), nullable=True)
 
     reaction_rows = relationship("AnnouncementReaction", back_populates="announcement", cascade="all, delete-orphan")
 
     __table_args__ = (
         CheckConstraint("target IN ('members','staff','all','select')", name="ck_announcement_target"),
         CheckConstraint("kind IN ('notice','resource')", name="ck_announcement_kind"),
+    )
+
+
+class Survey(Base):
+    """앱 안 설문. schema(JSONB)에 페이지·질문 정의를 통째로 담는다 (설계 2장)."""
+    __tablename__ = "surveys"
+
+    id = Column(Integer, primary_key=True)
+    cohort_id = Column(Integer, ForeignKey("cohorts.id", ondelete="CASCADE"), nullable=False, index=True)
+    title = Column(String(200), nullable=False)
+    description = Column(Text, nullable=True)
+    status = Column(String(12), nullable=False, server_default="DRAFT")
+    opens_at = Column(TIMESTAMP(timezone=True), nullable=True)
+    schema = Column(JSONB, nullable=False, server_default=text("""'{"pages": []}'::jsonb"""))
+    schema_version = Column(Integer, nullable=False, server_default="1")  # 저장마다 +1 (낙관적 잠금)
+    audience = Column(String(16), nullable=False, server_default="MEMBERS_STAFF")
+    audience_member_ids = Column(ARRAY(Integer), nullable=True)
+    audience_user_ids = Column(ARRAY(Integer), nullable=True)
+    anonymity = Column(String(12), nullable=False, server_default="NAMED")
+    closes_at = Column(TIMESTAMP(timezone=True), nullable=True)
+    max_responses = Column(Integer, nullable=True)
+    remind_hours = Column(Integer, nullable=True, server_default="3")
+    allow_edit = Column(Boolean, nullable=False, server_default="false")
+    one_per_person = Column(Boolean, nullable=False, server_default="true")
+    shuffle_questions = Column(Boolean, nullable=False, server_default="false")
+    show_progress = Column(Boolean, nullable=False, server_default="true")
+    confirm_message = Column(Text, nullable=True)
+    team_session_id = Column(Integer, ForeignKey("sessions.id", ondelete="SET NULL"), nullable=True)
+    public_token = Column(String(64), nullable=False, unique=True)
+    snapshot = Column(JSONB, nullable=True)  # 시작 시 고정: 대상 명단·팀 구성·후보 명단
+    preset_key = Column(String(50), nullable=True)
+    opened_at = Column(TIMESTAMP(timezone=True), nullable=True)
+    closed_at = Column(TIMESTAMP(timezone=True), nullable=True)
+    reminded_at = Column(TIMESTAMP(timezone=True), nullable=True)
+    guest_uploads_blocked = Column(Boolean, nullable=False, server_default="false")
+    deleted_at = Column(TIMESTAMP(timezone=True), nullable=True)  # 휴지통
+    created_by_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(TIMESTAMP(timezone=True), server_default=func.now())
+    updated_at = Column(TIMESTAMP(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        CheckConstraint("status IN ('DRAFT','SCHEDULED','OPEN','PAUSED','CLOSED')", name="ck_survey_status"),
+        CheckConstraint("audience IN ('MEMBERS_STAFF','MEMBERS','ANYONE','SELECTED')", name="ck_survey_audience"),
+        CheckConstraint("anonymity IN ('NAMED','ANON','ANON_STRICT')", name="ck_survey_anonymity"),
+    )
+
+
+class SurveyResponse(Base):
+    """설문 응답 1건. id 는 uuid — 완전 익명에서 순번으로 순서를 추정하지 못하게."""
+    __tablename__ = "survey_responses"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    survey_id = Column(Integer, ForeignKey("surveys.id", ondelete="CASCADE"), nullable=False, index=True)
+    respondent_kind = Column(String(8), nullable=False)
+    member_id = Column(Integer, ForeignKey("members.id", ondelete="CASCADE"), nullable=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
+    anon_key = Column(String(64), nullable=True)  # HMAC(서버키, "{survey_id}:{kind}:{id}")
+    guest_token_hash = Column(String(64), nullable=True)
+    guest_name = Column(String(50), nullable=True)
+    team_id = Column(Integer, nullable=True)  # snapshot 기준 팀 (FK 없음 — 익명 연결 고리 최소화)
+    answers = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    schema_version = Column(Integer, nullable=False, server_default="1")
+    submitted_at = Column(TIMESTAMP(timezone=True), server_default=func.now())  # 완전 익명은 날짜만
+    updated_at = Column(TIMESTAMP(timezone=True), nullable=True)  # 완전 익명은 저장 안 함
+    edit_count = Column(Integer, nullable=True)  # 완전 익명은 저장 안 함
+    ip = Column(String(45), nullable=True)  # 계정 없음만
+
+    __table_args__ = (
+        CheckConstraint("respondent_kind IN ('MEMBER','USER','GUEST')", name="ck_survey_response_kind"),
+        Index("uq_survey_resp_member", "survey_id", "member_id", unique=True, postgresql_where=text("member_id IS NOT NULL")),
+        Index("uq_survey_resp_user", "survey_id", "user_id", unique=True, postgresql_where=text("user_id IS NOT NULL")),
+        Index("uq_survey_resp_anon", "survey_id", "anon_key", unique=True, postgresql_where=text("anon_key IS NOT NULL")),
+        Index("uq_survey_resp_guest", "survey_id", "guest_token_hash", unique=True,
+              postgresql_where=text("guest_token_hash IS NOT NULL")),
+    )
+
+
+class SurveyParticipation(Base):
+    """완전 익명 설문의 '냈다' 기록 — 응답 행과 잇는 값이 없다. 날짜만."""
+    __tablename__ = "survey_participations"
+
+    id = Column(Integer, primary_key=True)
+    survey_id = Column(Integer, ForeignKey("surveys.id", ondelete="CASCADE"), nullable=False)
+    respondent_kind = Column(String(8), nullable=False)
+    member_id = Column(Integer, ForeignKey("members.id", ondelete="CASCADE"), nullable=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
+    submitted_date = Column(Date, nullable=False, server_default=func.current_date())
+
+    __table_args__ = (
+        CheckConstraint("respondent_kind IN ('MEMBER','USER','GUEST')", name="ck_survey_part_kind"),
+        # NULL 은 서로 다른 값으로 취급돼 평범한 유니크로는 중복을 못 막으므로 COALESCE 로 감싼다.
+        Index("uq_survey_participation", "survey_id", "respondent_kind",
+              text("COALESCE(member_id, 0)"), text("COALESCE(user_id, 0)"), unique=True),
+    )
+
+
+class SurveyFile(Base):
+    """설문 파일 질문 업로드. 제출 전엔 response_id 가 비어 있고, 24시간 넘게 비면 cron 이 정리."""
+    __tablename__ = "survey_files"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    survey_id = Column(Integer, ForeignKey("surveys.id", ondelete="CASCADE"), nullable=False, index=True)
+    response_id = Column(UUID(as_uuid=True), ForeignKey("survey_responses.id", ondelete="SET NULL"), nullable=True)
+    question_id = Column(String(40), nullable=False)
+    stored_name = Column(String(64), nullable=False)
+    original_name = Column(String(255), nullable=False)
+    content_type = Column(String(100), nullable=False)
+    size = Column(Integer, nullable=False)
+    uploaded_by_kind = Column(String(8), nullable=False)
+    uploaded_by_id = Column(Integer, nullable=True)
+    guest_token_hash = Column(String(64), nullable=True)
+    created_at = Column(TIMESTAMP(timezone=True), server_default=func.now())
+
+
+class SurveyReward(Base):
+    """설문 질문별 상점 지급 기록. 질문당 활성 지급은 1건 — 두 번 지급 불가."""
+    __tablename__ = "survey_rewards"
+
+    id = Column(Integer, primary_key=True)
+    survey_id = Column(Integer, ForeignKey("surveys.id", ondelete="CASCADE"), nullable=False)
+    question_id = Column(String(40), nullable=False)
+    ledger_ids = Column(ARRAY(Integer), nullable=False, server_default=text("'{}'"))
+    member_ids = Column(ARRAY(Integer), nullable=False, server_default=text("'{}'"))
+    score = Column(Integer, nullable=False)
+    reason = Column(String(200), nullable=True)
+    given_by_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    given_at = Column(TIMESTAMP(timezone=True), server_default=func.now())
+    cancelled_at = Column(TIMESTAMP(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index("uq_survey_reward_active", "survey_id", "question_id", unique=True,
+              postgresql_where=text("cancelled_at IS NULL")),
     )
 
 
