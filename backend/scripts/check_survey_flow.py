@@ -433,7 +433,9 @@ async def block_anon_http(db):
         for x in rows:
             assert x.member_id is None and x.user_id is None and x.anon_key is None and x.guest_token_hash is None
             assert x.updated_at is None and x.edit_count is None
-            assert (x.submitted_at.hour, x.submitted_at.minute, x.submitted_at.second) == (0, 0, 0)
+            from zoneinfo import ZoneInfo
+            k = x.submitted_at.astimezone(ZoneInfo("Asia/Seoul"))  # 한국 날짜의 0시 (UTC 로 자르면 새벽 답이 전날로)
+            assert (k.hour, k.minute, k.second) == (0, 0, 0), x.submitted_at
         parts = (await db.execute(select(SurveyParticipation).where(SurveyParticipation.survey_id == s2))).scalars().all()
         assert sorted(p.member_id for p in parts) == sorted([a, b])
         if hc:
