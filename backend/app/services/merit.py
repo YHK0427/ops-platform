@@ -25,7 +25,7 @@ async def apply_merit(db, member: Member, delta: int, reason: str, username: str
 
 async def revert_ledger(db, ledger: Ledger) -> None:
     """점수 효과를 되돌리고 행을 지운다 (멤버는 ledger.member_id 로 조회)."""
-    member = await db.get(Member, ledger.member_id)
+    member = await db.get(Member, ledger.member_id, with_for_update=True)  # 동시 지급·취소가 점수를 덮어쓰지 않게
     if ledger.score_delta > 0:
         member.total_plus_score = max(0, member.total_plus_score - ledger.score_delta)
     elif ledger.score_delta < 0:

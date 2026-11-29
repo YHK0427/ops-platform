@@ -80,7 +80,8 @@ async def give_merit(
     """
     created_entries = []
 
-    result = await db.execute(select(Member).where(Member.id.in_(req.member_ids)))
+    result = await db.execute(select(Member).where(Member.id.in_(req.member_ids))
+                              .order_by(Member.id).with_for_update())  # 잠금 — 동시 지급이 점수를 덮어쓰지 않게 (id 순 = 교착 방지)
     members_by_id = {m.id: m for m in result.scalars().all()}
     members_to_update = []
     for mid in req.member_ids:
