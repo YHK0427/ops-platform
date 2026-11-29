@@ -1,12 +1,13 @@
 /* eslint-disable react-refresh/only-export-components, react-hooks/refs -- 헬퍼를 한 파일에 둔다 · dnd-kit useSortable 의 ref 콜백을 린트가 렌더 중 접근으로 오탐 */
-import { useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useSortable } from "@dnd-kit/sortable";
-import { ArrowDown, ArrowUp, Copy, MoreHorizontal, Plus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Copy, EyeOff, MoreHorizontal, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import type { SurveyPage, SurveyQuestion, SurveySchema } from "@/types/survey";
+import { registry } from "@/components/survey/questions/registry";
 import { BRANCH_TYPES, QuestionCard, type QuestionCardProps } from "./QuestionCard";
 import type { EditorAction } from "./useEditorState";
 
@@ -49,6 +50,72 @@ export interface EditorUI {
     draggingId: string | null;
     /** 질문 번호 (전체 기준) */
     numberOf: Map<string, number>;
+    /** 여러 개 선택 — 컴퓨터 Shift+클릭, 휴대폰 길게 눌러 선택 모드 */
+    selected: Set<string>;
+    selecting: boolean;
+    toggleSelect: (id: string) => void;
+    startSelect: (id: string) => void;
+}
+
+const typing = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest("input, textarea, select, [contenteditable=true]");
+
+/** 카드 둘레 — Shift+클릭(컴퓨터) / 길게 누르기(휴대폰) 로 선택 */
+function Selectable({ id, ui, children }: { id: string; ui: EditorUI; children: ReactNode }) {
+    const timer = useRef<number | null>(null);
+    const start = useRef<{ x: number; y: number } | null>(null);
+    const fired = useRef(false);
+    const stop = () => { if (timer.current) clearTimeout(timer.current); timer.current = null; };
+    const on = ui.selected.has(id);
+    return (
+        <div
+            className={cn("rounded-2xl transition-shadow", on && "ring-2 ring-[var(--color-accent)] ring-offset-2 ring-offset-[var(--color-base)]",
+                ui.mobile && ui.activeId !== id && "select-none [-webkit-touch-callout:none]")}
+            onMouseDownCapture={(e) => { if (e.shiftKey && !ui.mobile && !typing(e.target)) e.preventDefault(); /* 글자 긁힘 막기 */ }}
+            onClickCapture={(e) => {
+                if (fired.current) { fired.current = false; e.stopPropagation(); e.preventDefault(); return; }
+                if (!ui.mobile && e.shiftKey && !typing(e.target)) { e.stopPropagation(); e.preventDefault(); ui.toggleSelect(id); }
+            }}
+            onContextMenu={(e) => { if (ui.mobile && !typing(e.target)) e.preventDefault(); }}
+            onPointerDown={(e) => {
+                if (!ui.mobile || e.pointerType === "mouse" || typing(e.target) || (e.target as HTMLElement).closest("[data-drag-handle]")) return;
+                start.current = { x: e.clientX, y: e.clientY };
+                stop();
+                timer.current = window.setTimeout(() => { fired.current = true; navigator.vibrate?.(15); ui.startSelect(id); }, 500);
+            }}
+            onPointerMove={(e) => { if (start.current && Math.hypot(e.clientX - start.current.x, e.clientY - start.current.y) > 8) stop(); }}
+            onPointerUp={stop} onPointerCancel={stop}>
+            {children}
+        </div>
+    );
+}
+
+/** 휴대폰 선택 모드 한 줄 */
+function SelectRow({ q, ui }: { q: SurveyQuestion; ui: EditorUI }) {
+    const on = ui.selected.has(q.id);
+    return (
+        <label className={cn("flex min-h-[52px] cursor-pointer items-center gap-2.5 rounded-xl px-3 text-sm",
+            on ? "border-2 border-[var(--color-accent)] bg-rose-50" : "border border-[var(--color-border)] bg-white")}>
+            <input type="checkbox" checked={on} onChange={() => ui.toggleSelect(q.id)} className="h-5 w-5 shrink-0 accent-[var(--color-accent-hover)]" />
+            <span className={cn("min-w-0 flex-1 truncate", on && "font-bold", !q.title && "text-[var(--color-text-muted)]")}>{q.title || "제목 없는 질문"}</span>
+            <span className="shrink-0 text-xs text-[var(--color-text-secondary)]">{registry[q.type].label}</span>
+        </label>
+    );
+}
+
+/** 응답이 있어 지우지 않고 숨긴 질문 — 자리만 보이고 되살릴 수 있다 */
+function HiddenRow({ q, ui }: { q: SurveyQuestion; ui: EditorUI }) {
+    return (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-dashed border-[var(--color-border-highlight)] px-3 py-2 text-xs text-[var(--color-text-secondary)]">
+            <EyeOff className="h-3.5 w-3.5 shrink-0" aria-hidden />
+            <span className="min-w-0 flex-1 truncate">숨긴 질문 · <b className="font-semibold">{q.title || "제목 없는 질문"}</b> — 받은 답은 결과에 남아 있어요</span>
+            {!ui.selecting && (
+                <button type="button" className="h-8 rounded-md px-2 font-semibold text-[var(--color-text-primary)] hover:bg-[var(--color-hover)]"
+                    onClick={() => ui.dispatch({ type: "patchQuestion", qid: q.id, patch: { hidden: false } })}>
+                    다시 보이기
+                </button>
+            )}
+        </div>
+    );
 }
 
 function SortableCard(props: Omit<QuestionCardProps, "handle" | "dragging">) {
@@ -56,7 +123,7 @@ function SortableCard(props: Omit<QuestionCardProps, "handle" | "dragging">) {
     return (
         <div ref={s.setNodeRef}>
             <QuestionCard {...props} dragging={s.isDragging}
-                handle={{ ref: s.setActivatorNodeRef, props: { ...s.attributes, ...s.listeners } }} />
+                handle={{ ref: s.setActivatorNodeRef, props: { ...s.attributes, ...s.listeners, ...{ "data-drag-handle": "" } } }} />
         </div>
     );
 }
@@ -190,6 +257,14 @@ export function PageBlock({ page, i, ui }: { page: SurveyPage; i: number; ui: Ed
     const labels = s.pages.map((p, k) => ({ id: p.id, label: pageLabel(p, k) }));
     const gotoTargets = labels.slice(i + 1);
     const defaultDest = pageDefaultDest(s, i);
+    if (ui.selecting) {
+        return (
+            <section aria-label={pageLabel(page, i)} className="space-y-2">
+                {multi && <p className="px-0.5 pt-1.5 text-xs font-bold text-violet-700">{pageLabel(page, i)}</p>}
+                {page.questions.map((q) => (q.hidden ? <HiddenRow key={q.id} q={q} ui={ui} /> : <SelectRow key={q.id} q={q} ui={ui} />))}
+            </section>
+        );
+    }
     return (
         <section aria-label={pageLabel(page, i)} className="space-y-3">
             {multi && <PageHead page={page} i={i} ui={ui} />}
@@ -201,9 +276,13 @@ export function PageBlock({ page, i, ui }: { page: SurveyPage; i: number; ui: Ed
                     </Button>
                 </div>
             )}
-            {page.questions.map((q, k) => (
+            {page.questions.map((q, k) => {
+                if (q.hidden) return <HiddenRow key={q.id} q={q} ui={ui} />;
+                const prev = page.questions.map((x, j) => (j < k && !x.hidden ? j : -1)).reduce((m, j) => Math.max(m, j), -1); // 바로 앞의 보이는 질문
+                return (
                 <div key={q.id} className="space-y-3">
-                    {!ui.mobile && k > 0 && <Inserter onAdd={() => ui.addQuestion(page.id, page.questions[k - 1].id)} />}
+                    {!ui.mobile && prev >= 0 && <Inserter onAdd={() => ui.addQuestion(page.id, page.questions[prev].id)} />}
+                    <Selectable id={q.id} ui={ui}>
                     <SortableCard q={q} no={ui.numberOf.get(q.id) ?? k + 1} active={ui.activeId === q.id} mobile={ui.mobile}
                         focusTitle={ui.focusId === q.id} onFocused={ui.clearFocus}
                         onActivate={() => ui.setActive(q.id)} dispatch={ui.dispatch}
@@ -213,8 +292,10 @@ export function PageBlock({ page, i, ui }: { page: SurveyPage; i: number; ui: Ed
                         branchOn={ui.branchForced.has(q.id) || !!q.config.options?.some((o) => o.goto && !o.deleted)}
                         onBranchToggle={(on) => ui.setBranch(q, on)}
                         dropHint={ui.dropHint?.id === q.id ? ui.dropHint.where : null} />
+                    </Selectable>
                 </div>
-            ))}
+                );
+            })}
             {multi && i < s.pages.length - 1 && <PageEnd page={page} i={i} ui={ui} />}
         </section>
     );

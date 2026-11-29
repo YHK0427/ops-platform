@@ -5,7 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { DndContext, DragOverlay, PointerSensor, TouchSensor, closestCenter, useSensor, useSensors, type DragEndEvent, type DragOverEvent } from "@dnd-kit/core";
 import { SortableContext } from "@dnd-kit/sortable";
 import { toast } from "sonner";
-import { AlertCircle, Check, ChevronDown, ChevronLeft, Loader2, Plus, RotateCw, Users } from "lucide-react";
+import { AlertCircle, Check, ChevronDown, ChevronLeft, ClipboardPaste, Download, Loader2, Plus, RotateCw, Users, X } from "lucide-react";
 import api from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -13,7 +13,8 @@ import {
     AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { surveyKeys, useSaveSurvey, useSurvey } from "@/hooks/useSurveys";
-import { newId, type QuestionType, type Survey, type SurveyQuestion } from "@/types/survey";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { newId, type Blocked, type NeedsAck, type QuestionType, type Survey, type SurveyQuestion } from "@/types/survey";
 import { newQuestion, registry } from "@/components/survey/questions/registry";
 import { settingsOf, useEditorState, type EditorDoc } from "@/components/survey/editor/useEditorState";
 import { PageBlock, type EditorUI } from "@/components/survey/editor/PageBlock";
@@ -21,6 +22,13 @@ import { questionSummary } from "@/components/survey/editor/QuestionCard";
 import { Outline, dropTarget, flatIds } from "@/components/survey/editor/Outline";
 import { PreviewPhone } from "@/components/survey/editor/PreviewPhone";
 import { TypeSheet } from "@/components/survey/editor/TypeMenu";
+import { pageLabel } from "@/components/survey/editor/PageBlock";
+import { pasteable, useClipboard } from "@/components/survey/editor/useClipboard";
+import { MobileSelection, SelectionBar, type SelectionActions } from "@/components/survey/editor/SelectionBar";
+import { ANON_LABEL, AUD_LABEL, SettingsSheet } from "@/components/survey/editor/SettingsSheet";
+import { PublishDialog, ShareDialog, StatusActions, fmtWhen } from "@/components/survey/editor/PublishDialog";
+import { BlockedDialog, EditRulesList, NeedsAckDialog } from "@/components/survey/editor/EditWarnDialog";
+import { ImportDialog } from "@/components/survey/editor/ImportDialog";
 
 const docOf = (s: Survey): EditorDoc => ({
     title: s.title, description: s.description ?? "",
@@ -28,14 +36,8 @@ const docOf = (s: Survey): EditorDoc => ({
     settings: settingsOf(s),
 });
 
-const AUD: Record<string, string> = { MEMBERS_STAFF: "기수원+운영진", MEMBERS: "기수원만", ANYONE: "링크 있는 누구나", SELECTED: "고른 사람만" };
-const ANON: Record<string, string> = { NAMED: "실명", ANON: "익명", ANON_STRICT: "완전 익명" };
 const STATUS: Record<string, string> = { DRAFT: "작성 중", SCHEDULED: "예약됨", OPEN: "응답 받는 중", PAUSED: "잠시 멈춤", CLOSED: "마감" };
-const DOW = "일월화수목금토";
-const fmtClose = (iso: string) => {
-    const d = new Date(iso);
-    return `${d.getMonth() + 1}/${d.getDate()}(${DOW[d.getDay()]}) ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-};
+const typingIn = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest("input, textarea, select, [contenteditable=true]");
 
 const mq = "(max-width: 767px)";
 function useIsMobile() {
@@ -78,7 +80,9 @@ export default function SurveyEditor() {
     return <EditorScreen key={`${sid}:${gen}`} survey={data} offline={isError} onReload={reload} />;
 }
 
-type SaveState = "saved" | "saving" | "error" | "conflict";
+/** held = 응답이 있어 확인 창을 기다리는 중 (그동안 자동 저장 멈춤) */
+type SaveState = "saved" | "saving" | "error" | "conflict" | "held";
+type Warn = { kind: "needs"; items: NeedsAck[] } | { kind: "blocked"; items: Blocked[] } | null;
 
 function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: boolean; onReload: () => Promise<void> }) {
     const sid = survey.id;
@@ -100,6 +104,7 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
     useEffect(() => { docRef.current = doc; });
     const [saveState, setSaveState] = useState<SaveState>("saved");
     const [conflictOpen, setConflictOpen] = useState(false);
+    const [warn, setWarn] = useState<Warn>(null);
     const [tick, setTick] = useState(0);
     const { markSaved } = st;
     const showConflict = useCallback((v?: number) => {
@@ -109,19 +114,19 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
     }, []);
     const save = useSaveSurvey(sid, {
         onConflict: showConflict,
-        // 응답이 들어온 뒤 고친 것 — 확인 창은 다음 작업(EditWarnDialog)에서. 지금은 저장을 멈추고 알린다.
-        onNeedsAck: (needs) => { setSaveState("error"); toast.error(`응답이 들어와 있어 확인이 필요한 변경이에요: ${needs.map((n) => n.detail).join(", ")}`); },
-        onBlocked: (b) => { setSaveState("error"); toast.error(`응답이 들어와 있어 바꿀 수 없어요: ${b.map((x) => x.detail).join(", ")}`); },
+        // 응답이 들어온 뒤 고친 것 — 확인 창이 닫힐 때까지 자동 저장을 멈춘다 (글자마다 다시 묻지 않게)
+        onNeedsAck: (items) => { setSaveState("held"); setWarn({ kind: "needs", items }); },
+        onBlocked: (items) => { setSaveState("held"); setWarn({ kind: "blocked", items }); },
     });
     /** d 를 저장 — 이미 저장 중이면 그게 끝나길 기다렸다가. 성공하면 true */
-    const doSave = useCallback(async (d: EditorDoc): Promise<boolean> => {
+    const doSave = useCallback(async (d: EditorDoc, acks: { kind: string; ref: string }[] = []): Promise<boolean> => {
         while (inFlight.current) await inFlight.current;
         if (d === savedRef.current) return true;
         const run = (async () => {
             setSaveState("saving");
             try {
                 const s = await save.mutateAsync({
-                    base_version: version.current, title: d.title, description: d.description, schema: d.schema, settings: d.settings, acks: [],
+                    base_version: version.current, title: d.title, description: d.description, schema: d.schema, settings: d.settings, acks,
                 });
                 version.current = s.schema_version;
                 failed.current = null;
@@ -131,7 +136,7 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
                 return true;
             } catch {
                 failed.current = d;
-                setSaveState((x) => (x === "conflict" ? x : "error"));
+                setSaveState((x) => (x === "conflict" || x === "held" ? x : "error"));
                 return false;
             }
         })();
@@ -143,7 +148,7 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
     const flushRef = useRef(flush);
     useEffect(() => { flushRef.current = flush; });
     useEffect(() => {
-        if (!st.dirty || saveState === "conflict" || failed.current === doc) return;
+        if (!st.dirty || saveState === "conflict" || saveState === "held" || failed.current === doc) return;
         const t = setTimeout(() => void doSave(doc), 1000);
         return () => clearTimeout(t);
     }, [doc, st.dirty, saveState, tick, doSave]);
@@ -205,7 +210,7 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
     const [sheetOpen, setSheetOpen] = useState(false);
 
     const all = useMemo(() => schema.pages.flatMap((p) => p.questions.map((q) => ({ q, pageId: p.id }))), [schema]);
-    const numberOf = useMemo(() => new Map(all.map(({ q }, i) => [q.id, i + 1])), [all]);
+    const numberOf = useMemo(() => new Map(all.filter(({ q }) => !q.hidden).map(({ q }, i) => [q.id, i + 1])), [all]);
     const active = all.find((x) => x.q.id === activeId);
     const activePageIdx = Math.max(0, schema.pages.findIndex((p) => p.id === active?.pageId));
 
@@ -276,6 +281,128 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
             },
         });
     }, [dispatch, st]);
+    // ── 여러 개 선택·복사·붙여넣기 ─────────────────────────────────
+    const clip = useClipboard();
+    const [sel, setSel] = useState<string[]>([]);
+    const [selecting, setSelecting] = useState(false); // 휴대폰 선택 모드
+    const visible = useMemo(() => all.filter((x) => !x.q.hidden), [all]);
+    const ordered = (ids: string[]) => visible.map((x) => x.q.id).filter((id) => ids.includes(id));
+    const targets = () => (sel.length ? ordered(sel) : activeId && visible.some((x) => x.q.id === activeId) ? [activeId] : []);
+    const clearSel = () => { setSel([]); setSelecting(false); };
+    const toggleSelect = (id: string) => setSel((xs) => (xs.includes(id) ? xs.filter((x) => x !== id)
+        : [...(!xs.length && activeId && activeId !== id && !mobile ? [activeId] : xs), id]));
+    const startSelect = (id: string) => { setSelecting(true); setActive(null); setSel([id]); };
+    const qsOf = (ids: string[]) => ids.map((id) => all.find((x) => x.q.id === id)!.q);
+    const copyQs = (ids: string[]) => {
+        if (!ids.length) return;
+        clip.copy(qsOf(ids));
+        toast.success(`질문 ${ids.length}개를 복사했어요`, { description: "다른 설문을 열면 Ctrl+V 나 맨 아래 \"붙여넣기\"로 넣어요" });
+    };
+    /** 붙여넣기 — at 이 없으면 고른 질문(없으면 펼친 질문) 바로 뒤, 그것도 없으면 맨 끝 */
+    const paste = (qs: SurveyQuestion[] | null, atEnd = false) => {
+        if (!qs?.length) return;
+        const anchor = atEnd ? undefined : targets().at(-1);
+        const loc = anchor ? all.find((x) => x.q.id === anchor) : undefined;
+        const page = loc ? schema.pages.find((p) => p.id === loc.pageId)! : schema.pages[schema.pages.length - 1];
+        const index = loc ? page.questions.findIndex((q) => q.id === anchor) + 1 : page.questions.length;
+        dispatch({ type: "paste", questions: qs, at: { pageId: page.id, index } });
+        clearSel();
+        if (!mobile) setActive(qs[0].id);
+        scrollTo(`q-${qs[0].id}`);
+        const ids = qs.map((q) => q.id);
+        toast(`질문 ${qs.length}개를 붙여넣었어요`, { action: { label: "되돌리기", onClick: () => dispatch({ type: "remove", ids }) } });
+    };
+    /** 한 칸 위/아래 — 페이지 맨 위·아래면 옆 페이지로 넘어간다 (숨긴 질문은 건너뜀) */
+    const moveBy = (ids: string[], dir: -1 | 1) => {
+        if (!ids.length) return;
+        const set = new Set(ids);
+        const pages = schema.pages;
+        const loc = (id: string) => { for (let pi = 0; pi < pages.length; pi++) { const i = pages[pi].questions.findIndex((q) => q.id === id); if (i >= 0) return { pi, i }; } return null; };
+        const at = loc(dir < 0 ? ids[0] : ids[ids.length - 1]);
+        if (!at) return;
+        const p = pages[at.pi];
+        const rest = p.questions.filter((q) => !set.has(q.id));
+        const before = p.questions.slice(0, at.i).filter((q) => !set.has(q.id)).length;
+        let k = dir < 0 ? before - 1 : before;
+        while (k >= 0 && k < rest.length && rest[k].hidden) k += dir;
+        if (k >= 0 && k < rest.length) dispatch({ type: "move", ids, toPageId: p.id, index: dir < 0 ? k : k + 1 });
+        else if (pages[at.pi + dir]) dispatch({ type: "move", ids, toPageId: pages[at.pi + dir].id, index: dir < 0 ? 9999 : 0 });
+        scrollTo(`q-${ids[0]}`);
+    };
+    const pageList = schema.pages.map((p, i) => ({ id: p.id, label: pageLabel(p, i) }));
+    const selActions: SelectionActions = {
+        count: sel.length, pages: pageList,
+        onCopy: () => { copyQs(ordered(sel)); clearSel(); },
+        onCut: () => { const ids = ordered(sel); copyQs(ids); removeQuestions(ids); clearSel(); },
+        onDuplicate: () => { dispatch({ type: "duplicate", ids: ordered(sel) }); clearSel(); },
+        onMoveTo: (pid) => {
+            const ids = ordered(sel);
+            dispatch({ type: "move", ids, toPageId: pid, index: 9999 });
+            clearSel();
+            toast(`${pageList.find((x) => x.id === pid)?.label}(으)로 옮겼어요`);
+            scrollTo(`q-${ids[0]}`);
+        },
+        onMove: (dir) => moveBy(ordered(sel), dir),
+        onDelete: () => { removeQuestions(ordered(sel)); clearSel(); },
+        onClear: clearSel,
+        onSelectAll: () => setSel(visible.map((x) => x.q.id)),
+    };
+
+    // 단축키 — 편집 화면에서만 (창·시트·메뉴 안, 다른 곳 포커스는 제외). 글 칸 안에서는 Ctrl+C/V/D/Delete 를 브라우저에 맡긴다
+    const rootRef = useRef<HTMLDivElement>(null);
+    const keys = useRef<(e: KeyboardEvent) => void>(() => {});
+    useEffect(() => {
+        keys.current = (e: KeyboardEvent) => {
+            const t = e.target as HTMLElement;
+            if (warn || conflictOpen) return;
+            if (t.closest?.("[role=dialog],[role=alertdialog],[role=menu],[data-radix-popper-content-wrapper]")) return;
+            if (t !== document.body && !rootRef.current?.contains(t)) return;
+            const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+            if (mod && k === "z") { e.preventDefault(); if (e.shiftKey) st.redo(); else st.undo(); return; }
+            if (mod && k === "y") { e.preventDefault(); st.redo(); return; }
+            if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+                const ids = targets();
+                if (ids.length) { e.preventDefault(); moveBy(ids, e.key === "ArrowUp" ? -1 : 1); }
+                return;
+            }
+            if (typingIn(t)) return;
+            if (e.key === "Escape" && sel.length) { clearSel(); return; }
+            if (mod && (k === "c" || k === "x")) {
+                if (window.getSelection()?.toString()) return; // 글자를 긁어 둔 거면 글자 복사
+                const ids = targets();
+                if (!ids.length) return;
+                e.preventDefault();
+                copyQs(ids);
+                if (k === "x") { removeQuestions(ids); clearSel(); }
+                return;
+            }
+            if (mod && k === "v") { const qs = clip.read(); if (qs) { e.preventDefault(); paste(qs); } return; }
+            if (mod && k === "d") { const ids = targets(); if (ids.length) { e.preventDefault(); dispatch({ type: "duplicate", ids }); clearSel(); } return; }
+            if (e.key === "Delete") { const ids = targets(); if (ids.length) { e.preventDefault(); removeQuestions(ids); clearSel(); } }
+        };
+    });
+    useEffect(() => {
+        const on = (e: KeyboardEvent) => keys.current(e);
+        window.addEventListener("keydown", on);
+        return () => window.removeEventListener("keydown", on);
+    }, []);
+
+    // ── 창들 ──────────────────────────────────────────────────
+    const [settingsOpen, setSettingsOpen] = useState(false);
+    const [publishOpen, setPublishOpen] = useState(false);
+    const [shareOpen, setShareOpen] = useState(false);
+    const [importOpen, setImportOpen] = useState(false);
+    /** 확인 창에서 고른 대로 만든 문서로 바꾸고 저장을 다시 연다 */
+    const takeDoc = (d: EditorDoc) => { if (d !== doc) dispatch({ type: "set", doc: d }); failed.current = null; };
+    // 사람 고르기가 생겨 "링크 있는 누구나"가 자동으로 바뀌면 알린다 (useEditorState 가 바꾼다)
+    const prevAud = useRef(doc.settings.audience);
+    useEffect(() => {
+        if (prevAud.current === "ANYONE" && doc.settings.audience !== "ANYONE") {
+            toast("대상을 '기수원+운영진'으로 바꿨어요", { description: "사람 고르기 질문이 있으면 기수원 이름이 밖에 보여서 로그인한 사람만 받아요" });
+        }
+        prevAud.current = doc.settings.audience;
+    }, [doc.settings.audience]);
+
     const setBranch = useCallback((q: SurveyQuestion, on: boolean) => {
         setBranchForced((s) => { const n = new Set(s); if (on) n.add(q.id); else n.delete(q.id); return n; });
         if (!on && q.config.options?.some((o) => o.goto)) {
@@ -309,11 +436,14 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
         mobile, schema, dispatch, activeId, setActive, focusId, clearFocus: () => setFocusId(null),
         focusPageId, clearPageFocus: () => setFocusPageId(null),
         addQuestion, removeQuestion, removePage, branchForced, setBranch, dropHint, draggingId: dragId, numberOf,
+        selected: new Set(sel), selecting, toggleSelect, startSelect,
     };
 
     const s = doc.settings;
-    const summary = [AUD[s.audience] ?? s.audience, ANON[s.anonymity] ?? s.anonymity,
-        s.closes_at ? `${fmtClose(s.closes_at)} 마감` : "마감 없음"].join(" · ");
+    const summary = [AUD_LABEL[s.audience] ?? s.audience, ANON_LABEL[s.anonymity] ?? s.anonymity,
+        s.closes_at ? `${fmtWhen(s.closes_at)} 마감` : s.max_responses ? `선착순 ${s.max_responses}명` : "마감 없음"].join(" · ");
+    const responses = latest.response_count ?? 0;
+    const started = ["OPEN", "PAUSED", "CLOSED"].includes(latest.status);
     const choiceWithOther = active && ["single", "multi", "dropdown"].includes(active.q.type);
     /** 키보드 위 막대 버튼 — 눌러도 입력 칸 포커스를 뺏지 않게 (키보드·막대가 같이 내려가지 않게) */
     const keepFocus = { onPointerDown: (e: React.PointerEvent) => e.preventDefault(), onMouseDown: (e: React.MouseEvent) => e.preventDefault() };
@@ -321,7 +451,9 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
     const saveBadge = saveState === "saving" || (st.dirty && saveState === "saved")
         ? <span className="flex items-center gap-1 text-xs text-[var(--color-text-secondary)]"><Loader2 className="h-3 w-3 animate-spin" />저장 중…</span>
         : saveState === "saved"
-            ? <span className="flex items-center gap-1 text-xs text-emerald-700"><Check className="h-3 w-3" />자동 저장됨</span>
+            ? <span className="flex items-center gap-1 text-xs text-emerald-700"><Check className="h-3 w-3" />{mobile ? "저장됨" : "자동 저장됨"}</span>
+            : saveState === "held"
+                ? <span className="flex items-center gap-1 text-xs font-semibold text-amber-700"><AlertCircle className="h-3.5 w-3.5" />확인이 필요해요</span>
             : saveState === "conflict"
                 ? <button type="button" onClick={() => setConflictOpen(true)} className="flex items-center gap-1 rounded-md bg-red-50 px-2 py-1 text-xs font-semibold text-red-700">
                     <AlertCircle className="h-3.5 w-3.5" />다른 운영진이 먼저 저장 · 고르기
@@ -343,33 +475,63 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
     );
 
     return (
-        <div className="min-h-screen bg-[var(--color-base)]">
+        <div ref={rootRef} className="min-h-screen bg-[var(--color-base)]">
             <header className="sticky top-0 z-20 border-b border-[var(--color-border-subtle)] bg-white/90 backdrop-blur-md">
-                <div className="mx-auto flex min-h-[56px] max-w-[1280px] flex-wrap items-center gap-x-3 gap-y-1 px-2 py-1.5 md:min-h-[64px] md:px-6">
+                <div className="mx-auto flex min-h-[56px] max-w-[1280px] items-center gap-x-2 gap-y-1 px-2 py-1.5 md:min-h-[64px] md:flex-wrap md:gap-x-3 md:px-6">
                     <button type="button" onClick={() => void back()} aria-label="설문 목록으로"
                         className="flex h-11 w-11 items-center justify-center rounded-lg hover:bg-[var(--color-hover)]">
                         <ChevronLeft className="h-5 w-5" />
                     </button>
                     {mobile ? (
-                        <div role="tablist" aria-label="보기" className="flex rounded-lg bg-[var(--color-muted)] p-1">
+                        <div role="tablist" aria-label="보기" className="flex shrink-0 whitespace-nowrap rounded-lg bg-[var(--color-muted)] p-1">
                             {(["edit", "preview"] as const).map((t) => (
                                 <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => { setTab(t); window.scrollTo({ top: 0 }); }}
-                                    className={cn("h-9 rounded-md px-4 text-sm", tab === t ? "bg-white font-bold shadow-sm" : "text-[var(--color-text-secondary)]")}>
+                                    className={cn("h-9 rounded-md text-sm", started ? "px-2.5" : "px-3", tab === t ? "bg-white font-bold shadow-sm" : "text-[var(--color-text-secondary)]")}>
                                     {t === "edit" ? "편집" : "미리보기"}
                                 </button>
                             ))}
+                            {started && <Link to={`/surveys/${sid}/results`} role="tab" aria-selected={false} className="flex h-9 items-center rounded-md px-2.5 text-sm text-[var(--color-text-secondary)]">결과</Link>}
                         </div>
                     ) : (
-                        <span className="rounded-md bg-[var(--color-muted)] px-2 py-1 text-xs font-semibold text-[var(--color-text-secondary)]">{STATUS[latest.status] ?? latest.status}</span>
+                        <>
+                            <div role="tablist" aria-label="보기" className="flex rounded-lg bg-[var(--color-muted)] p-1">
+                                <span role="tab" aria-selected className="flex h-9 items-center rounded-md bg-white px-3.5 text-sm font-bold shadow-sm">편집</span>
+                                {started
+                                    ? <Link to={`/surveys/${sid}/results`} role="tab" aria-selected={false} className="flex h-9 items-center rounded-md px-3.5 text-sm text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]">결과</Link>
+                                    : <span role="tab" aria-selected={false} aria-disabled title="응답을 받기 시작하면 볼 수 있어요" className="flex h-9 cursor-not-allowed items-center rounded-md px-3.5 text-sm text-[var(--color-text-muted)]">결과</span>}
+                            </div>
+                            <span className="rounded-md bg-[var(--color-muted)] px-2 py-1 text-xs font-semibold text-[var(--color-text-secondary)]">{STATUS[latest.status] ?? latest.status}</span>
+                        </>
                     )}
-                    {saveBadge}
+                    <div className="min-w-0 shrink overflow-hidden whitespace-nowrap">{saveBadge}</div>
                     {offline && <span className="text-xs text-amber-700" role="status">연결이 불안정해요</span>}
                     {!!editors.length && (
                         <span className="flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800" role="status">
                             <Users className="h-3.5 w-3.5" aria-hidden />{editors.join(", ")}님도 편집 중
                         </span>
                     )}
+                    <div className="ml-auto shrink-0">
+                        <StatusActions survey={latest} mobile={mobile} onPublish={() => setPublishOpen(true)} onShare={() => setShareOpen(true)}
+                            onNeedLaterClose={() => setSettingsOpen(true)} />
+                    </div>
                 </div>
+                {responses > 0 && (
+                    <div role="status" className="border-t border-amber-200 bg-amber-50 text-amber-900">
+                        <div className="mx-auto flex max-w-[1280px] flex-wrap items-center gap-x-2 gap-y-0.5 px-4 py-2.5 text-[13px] md:px-6 md:text-sm">
+                            <b>응답 {responses}개가 들어와 있어요.</b>
+                            <span>{mobile ? "받은 답에 영향 주는 수정만 물어볼게요." : "글자 고치기·선택지 추가·질문 추가는 바로 돼요. 이미 받은 답에 영향을 주는 수정만 물어볼게요."}</span>
+                            <Popover>
+                                <PopoverTrigger asChild>
+                                    <button type="button" className="h-7 rounded-md px-1.5 font-semibold underline underline-offset-2 hover:bg-amber-100">자세히</button>
+                                </PopoverTrigger>
+                                <PopoverContent align="start" collisionPadding={12} className="w-[300px]">
+                                    <p className="mb-3 text-sm font-bold">응답이 있을 때 고치면</p>
+                                    <EditRulesList />
+                                </PopoverContent>
+                            </Popover>
+                        </div>
+                    </div>
+                )}
             </header>
 
             <div className="mx-auto flex max-w-[1280px] items-start justify-center gap-6 px-4 pb-32 pt-5 md:px-6 md:pb-16 md:pt-6">
@@ -393,9 +555,11 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
                             <textarea aria-label="설명" placeholder="설명 (안 써도 돼요)" value={doc.description} rows={doc.description ? Math.min(6, doc.description.split("\n").length) : 1}
                                 onChange={(e) => dispatch({ type: "meta", description: e.target.value })}
                                 className="w-full resize-none rounded-lg border border-transparent bg-transparent px-1 py-1 text-base text-[var(--color-text-secondary)] outline-none hover:border-[var(--color-border)] focus:border-[var(--color-border-highlight)] focus:bg-white md:text-[15px]" />
-                            <p className="self-start rounded-xl border border-[var(--color-border)] bg-white px-3.5 py-2 text-[13px] text-[var(--color-text-secondary)]">
-                                {summary}
-                            </p>
+                            <button type="button" onClick={() => setSettingsOpen(true)}
+                                className="min-h-[40px] self-start rounded-xl border border-[var(--color-border)] bg-white px-3.5 py-2 text-left text-[13px] text-[var(--color-text-secondary)] hover:border-[var(--color-border-highlight)]">
+                                {summary} <b className="ml-1 text-[var(--color-accent-hover)]">바꾸기</b>
+                            </button>
+                            {selecting && <p className="px-0.5 text-xs text-[var(--color-text-secondary)]">질문을 길게 누르면 선택 모드 · 눌러서 더 고르기</p>}
                             {s.anonymity === "NAMED" && (
                                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 rounded-xl border border-[var(--color-border)] bg-white px-4 py-3">
                                     <b className="text-[15px]">이름</b>
@@ -431,9 +595,29 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
                                         </button>
                                     </div>
                                     <p className="text-center text-xs text-[var(--color-text-secondary)]">
-                                        질문은 바로 생기고 종류는 카드 오른쪽 위에서 바꿔요 · 질문 사이에 마우스를 올리면 그 자리에 추가
+                                        질문은 바로 생기고 종류는 카드 오른쪽 위에서 바꿔요 · 질문 사이에 마우스를 올리면 그 자리에 추가 · Shift+클릭으로 여러 개 고르기
                                     </p>
                                 </>
+                            )}
+                            {!selecting && (
+                                <div className="flex flex-col items-center gap-2">
+                                    {clip.count > 0 && (
+                                        <div className="flex w-full items-center gap-1 rounded-2xl border-[1.5px] border-dashed border-[var(--color-accent)] bg-rose-50/60">
+                                            <button type="button" onClick={() => paste(clip.read(), true)}
+                                                className="flex h-12 flex-1 items-center justify-center gap-2 text-sm font-bold text-[var(--color-accent-hover)]">
+                                                <ClipboardPaste className="h-4 w-4" aria-hidden />복사한 질문 {clip.count}개 — 여기에 붙여넣기
+                                            </button>
+                                            <button type="button" aria-label="복사한 질문 비우기" onClick={clip.clear}
+                                                className="mr-1 flex h-10 w-10 items-center justify-center rounded-lg text-[var(--color-text-secondary)] hover:bg-white">
+                                                <X className="h-4 w-4" />
+                                            </button>
+                                        </div>
+                                    )}
+                                    <button type="button" onClick={() => setImportOpen(true)}
+                                        className="flex h-10 items-center gap-1.5 rounded-lg px-3 text-[13px] text-[var(--color-text-secondary)] hover:bg-[var(--color-hover)] hover:text-[var(--color-text-primary)]">
+                                        <Download className="h-4 w-4" aria-hidden />다른 설문에서 질문 가져오기
+                                    </button>
+                                </div>
                             )}
                         </div>
                     )}
@@ -442,7 +626,9 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
                 {!mobile && <aside aria-label="기수원에게 보이는 모습" className="sticky top-[88px] hidden w-[290px] shrink-0 xl:block">{preview(false)}</aside>}
             </div>
 
-            {mobile && tab === "edit" && (
+            {mobile && selecting && <MobileSelection {...selActions} />}
+            {!mobile && sel.length > 0 && <SelectionBar {...selActions} />}
+            {mobile && tab === "edit" && !selecting && (
                 <div className="fixed inset-x-0 z-30 border-t border-[var(--color-border)] bg-white/95 px-3 pt-2 backdrop-blur-md"
                     style={{ bottom: kbInset, paddingBottom: kbInset ? 8 : "max(8px, env(safe-area-inset-bottom))" }}>
                     {active ? (
@@ -497,12 +683,30 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
                 </div>
             )}
 
+            <SettingsSheet open={settingsOpen} onOpenChange={setSettingsOpen} mobile={mobile} settings={s} schema={schema}
+                onChange={(patch) => dispatch({ type: "settings", patch })} responseCount={responses} savedAnonymity={latest.anonymity} />
+            {publishOpen && <PublishDialog open onOpenChange={setPublishOpen} survey={latest} settings={s} schema={schema} flush={flush} />}
+            <ShareDialog open={shareOpen} onOpenChange={setShareOpen} token={latest.public_token} />
+            <ImportDialog open={importOpen} onOpenChange={setImportOpen} currentId={sid} onImport={(qs) => paste(pasteable(qs))} />
+            {warn?.kind === "needs" && (
+                <NeedsAckDialog items={warn.items} doc={doc} server={latest} mobile={mobile}
+                    onSave={(d, acks) => { takeDoc(d); setWarn(null); void doSave(d, acks); }}
+                    onCancel={(d) => { takeDoc(d); setWarn(null); setSaveState("saved"); toast("바꾸기 전으로 되돌렸어요"); }} />
+            )}
+            {warn?.kind === "blocked" && (
+                <BlockedDialog items={warn.items} doc={doc} server={latest} mobile={mobile}
+                    onApply={(d, rest) => {
+                        takeDoc(d);
+                        if (rest.length) setWarn({ kind: "blocked", items: rest });
+                        else { setWarn(null); setSaveState("saved"); }
+                    }} />
+            )}
             <AlertDialog open={conflictOpen} onOpenChange={setConflictOpen}>
                 <AlertDialogContent className="max-w-md">
                     <AlertDialogHeader>
                         <AlertDialogTitle>다른 운영진이 먼저 저장했어요</AlertDialogTitle>
                         <AlertDialogDescription>
-                            {editors.length ? `${editors.join(", ")}님이 ` : ""}이 설문을 고쳐 저장했어요. 어느 쪽으로 할까요?
+                            {editors.length ? `${editors.join(", ")}님이` : "다른 운영진이"} 이 설문을 고쳐 저장했어요. 어느 쪽으로 할까요?
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter className="flex-col gap-2 sm:flex-col sm:space-x-0">

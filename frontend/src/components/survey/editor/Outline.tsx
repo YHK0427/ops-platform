@@ -91,7 +91,7 @@ export function Outline({ schema, activeId, onPick, onPickPage, onMove, onAddQue
                     <ul className="space-y-0.5">
                         {schema.pages.map((p, i) => [
                             <Head key={p.id} id={p.id} label={pageLabel(p, i)} multi={multi} onClick={() => onPickPage(p.id)} />,
-                            ...p.questions.map((q) => <Item key={q.id} q={q} active={activeId === q.id} onClick={() => onPick(q.id)} />),
+                            ...p.questions.filter((q) => !q.hidden).map((q) => <Item key={q.id} q={q} active={activeId === q.id} onClick={() => onPick(q.id)} />),
                         ])}
                     </ul>
                 </SortableContext>

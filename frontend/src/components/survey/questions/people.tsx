@@ -38,7 +38,7 @@ export function Stepper({ value, onChange, min = 1, max = 99, label }: {
 }
 
 /** 기수원 체크 목록 — 직접 고르기·명단에서 빼기 */
-function MemberChecklist({ checked, onToggle, onAll, label }: {
+export function MemberChecklist({ checked, onToggle, onAll, label }: {
     checked: (id: number) => boolean; onToggle: (id: number, on: boolean) => void; onAll?: (on: boolean) => void; label: string;
 }) {
     const { data: members = [] } = useMembers();

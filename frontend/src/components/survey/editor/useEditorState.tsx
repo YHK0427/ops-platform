@@ -40,7 +40,9 @@ export type EditorAction =
     | { type: "restore"; items: { q: SurveyQuestion; pageId: string; index: number }[] }
     | { type: "duplicatePage"; pageId: string }
     /** merge = 안의 질문을 앞 페이지로(첫 페이지면 다음 페이지로), delete = 같이 지움 */
-    | { type: "removePage"; pageId: string; mode: "merge" | "delete" };
+    | { type: "removePage"; pageId: string; mode: "merge" | "delete" }
+    /** 문서 통째로 (수정 경고에서 고른 대로 되돌린 결과) */
+    | { type: "set"; doc: EditorDoc };
 
 const CHOICE: QuestionType[] = ["single", "multi", "dropdown", "rank"];
 const BRANCH: QuestionType[] = ["single", "dropdown"];
@@ -94,10 +96,27 @@ function dropDeadGotos(s: SurveySchema): SurveySchema {
     }));
 }
 
+/** 사람 명단 질문(사람 고르기·사람 순위) — 있으면 "링크 있는 누구나"는 못 쓴다 (백엔드 _people_cfgs 와 같은 기준) */
+export const hasPeopleQuestion = (s: SurveySchema) =>
+    s.pages.some((p) => p.questions.some((q) => q.type === "people" || (q.type === "rank" && !!q.config.people_source)));
+
+/** 사람 고르기가 생기면 "링크 있는 누구나" → 기수원+운영진 (기수원 이름이 밖에 보이지 않게) */
+function guardAudience(d: EditorDoc): EditorDoc {
+    return d.settings.audience === "ANYONE" && hasPeopleQuestion(d.schema)
+        ? { ...d, settings: { ...d.settings, audience: "MEMBERS_STAFF" } } : d;
+}
+
 export function reduce(doc: EditorDoc, a: EditorAction): EditorDoc {
+    const next = reduceRaw(doc, a);
+    return next === doc ? doc : guardAudience(next);
+}
+
+function reduceRaw(doc: EditorDoc, a: EditorAction): EditorDoc {
     const s = doc.schema;
     const withSchema = (schema: SurveySchema) => ({ ...doc, schema });
     switch (a.type) {
+        case "set":
+            return a.doc;
         case "meta":
             return { ...doc, title: a.title ?? doc.title, description: a.description ?? doc.description };
         case "settings":
@@ -205,7 +224,8 @@ type HistoryAction =
 const coalesceKey = (a: EditorAction): string | null =>
     a.type === "meta" ? `meta:${a.title !== undefined ? "t" : "d"}`
         : a.type === "updateQuestion" ? `q:${a.q.id}`
-            : a.type === "updatePage" ? `p:${a.pageId}` : null;
+            : a.type === "updatePage" ? `p:${a.pageId}`
+                : a.type === "settings" ? `s:${Object.keys(a.patch).sort().join()}` : null;
 
 const LIMIT = 100;
 
