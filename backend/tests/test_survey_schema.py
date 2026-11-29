@@ -136,3 +136,35 @@ def test_walk_path_ignores_non_str_goto():
     assert walk_path(s, {"q_aa": {"option": "o_aa"}}) == ["p_aa", "p_bb"]
     s = {"pages": [page("p_aa", [], {"type": "page", "page_id": ["x"]})]}
     assert walk_path(s, {}) == ["p_aa"]
+
+
+def test_all_presets_pass_validate_schema():
+    from app.services.survey_presets import PRESETS
+    from app.schemas.survey import SurveySettings
+    assert set(PRESETS) == {"blank", "best_cooperation", "people_pick", "schedule", "satisfaction"}
+    for k, f in PRESETS.items():
+        schema, settings = f()
+        assert validate_schema(schema) == [], k
+        SurveySettings(**settings)
+    assert PRESETS["best_cooperation"]()[1]["anonymity"] == "ANON"
+    assert PRESETS["blank"]()[1]["anonymity"] == "NAMED"
+
+
+def test_presets_have_empty_title_and_fresh_ids():
+    from app.services.survey_presets import PRESETS
+    for f in PRESETS.values():
+        s = f()[0]
+        assert all(p["title"] == "" for p in s["pages"])
+        assert all(q["title"] != "" for p in s["pages"] for q in p["questions"])
+    a, b = PRESETS["satisfaction"]()[0], PRESETS["satisfaction"]()[0]
+    assert a["pages"][0]["id"] != b["pages"][0]["id"]
+
+
+def test_survey_settings_rejects_bad_values():
+    import pytest
+    from pydantic import ValidationError
+    from app.schemas.survey import SurveySettings
+    SurveySettings()
+    for bad in ({"audience": "X"}, {"anonymity": "x"}, {"remind_hours": 0}, {"max_responses": 0}):
+        with pytest.raises(ValidationError):
+            SurveySettings(**bad)
