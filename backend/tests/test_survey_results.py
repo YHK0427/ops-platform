@@ -1,0 +1,59 @@
+from app.services.survey_results import aggregate, reward_preview
+
+
+def _schema(*qs):
+    return {"pages": [{"id": "p1", "questions": list(qs)}]}
+
+
+def _people(qid, source="COHORT", count=2, **cfg):
+    return {"id": qid, "type": "people", "title": "T" + qid, "config": {"source": source, "count": count, **cfg}}
+
+
+def _resp(qid, ids, team=None):
+    return {"answers": {qid: {"ids": ids}}, "team_id": team}
+
+
+def test_results_include_deleted_option():
+    q = {"id": "q1", "type": "single", "title": "t", "hidden": True, "config": {"options": [
+        {"id": "a", "label": "A"}, {"id": "b", "label": "B", "deleted": True}]}}
+    r = aggregate(_schema(q), [{"answers": {"q1": {"option": "b"}}}, {"answers": {"q1": {"option": "a"}}},
+                               {"answers": {"q1": {"option": "b"}}}], "ANON")["q1"]
+    assert r["counts"] == {"a": 1, "b": 2} and r["deleted"] == ["b"] and r["hidden"] is True
+
+
+def test_preview_team_tie_both_checked():
+    q = _people("q1", "SAME_TEAM", 1)
+    snap = {"teams": {"10": [1, 2, 3], "11": [4, 5]}}
+    rs = [_resp("q1", [1], 10), _resp("q1", [2], 10), _resp("q1", [3], 10), _resp("q1", [4], 11), _resp("q1", [4], 11)]
+    p = reward_preview(_schema(q), rs, snap)[0]
+    assert p["kind"] == "team" and p["default_score"] == 1 and p["default_reason"] == "Tq1"
+    t10 = [r for r in p["rows"] if r["team_id"] == 10]
+    assert len(t10) == 3 and all(r["checked"] and r["tie"] for r in t10)
+    t11 = [r for r in p["rows"] if r["team_id"] == 11]
+    assert t11 == [{"member_id": 4, "votes": 2, "checked": True, "tie": False, "team_id": 11}]
+
+
+def test_preview_top2_boundary_tie_three_checked():
+    q = _people("q1", "COHORT", 2, reward={"score": 2, "reason": "발전왕"})
+    rs = [_resp("q1", [1, 2])] * 3 + [_resp("q1", [3, 4]), _resp("q1", [3, 5])]
+    # votes: 1:3, 2:3, 3:2, 4:1, 5:1  → top2 = 1,2 (동점 아님)
+    p = reward_preview(_schema(q), rs, {})[0]
+    assert p["default_score"] == 2 and p["default_reason"] == "발전왕"
+    assert [r["member_id"] for r in p["rows"] if r["checked"]] == [1, 2]
+    rs = [_resp("q1", [1, 2]), _resp("q1", [1, 3]), _resp("q1", [2, 3]), _resp("q1", [4, 5])]
+    # votes: 1:2, 2:2, 3:2, 4:1, 5:1 → N=2 인데 경계 동점 3명
+    p = reward_preview(_schema(q), rs, {})[0]
+    chk = [r for r in p["rows"] if r["checked"]]
+    assert [r["member_id"] for r in chk] == [1, 2, 3] and all(r["tie"] for r in chk)
+    assert not any(r["checked"] for r in p["rows"] if r["member_id"] in (4, 5))
+
+
+def test_rank_aggregate_order():
+    q = {"id": "q1", "type": "rank", "title": "t", "config": {"top_n": 2, "people_source": {"source": "COHORT"}}}
+    rs = [{"answers": {"q1": {"order": [1, 2]}}}, {"answers": {"q1": {"order": [2, 1]}}},
+          {"answers": {"q1": {"order": [2, 3]}}}]
+    r = aggregate(_schema(q), rs, "NAMED")["q1"]
+    assert [x["key"] for x in r["ranking"]] == [2, 1, 3]
+    assert r["ranking"][0]["score"] == 5 and r["ranking"][0]["first"] == 2
+    p = reward_preview(_schema(q), rs, {})[0]
+    assert [x["member_id"] for x in p["rows"] if x["checked"]] == [2]

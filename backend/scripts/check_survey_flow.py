@@ -404,14 +404,62 @@ async def block_anon_http(db):
             assert httpx.put(f"{me}/{s2}/response", headers=hc, json={"answers": {}}).status_code == 403
         print("  OK  ANON_STRICT: 식별값 없음, 참여 2행, 두 번째 제출 409")
 
+        r = httpx.post(f"{mg}/{s1}/remind", headers=hs)
+        assert r.status_code == 200 and r.json()["count"] >= 0, r.text
+        assert httpx.post(f"{mg}/{s2}/remind", headers=hs).json()["count"] == 0  # 대상 둘 다 냄
         # 마감 후 409
         assert httpx.post(f"{mg}/{s1}/close", headers=hs).status_code == 200
         r = httpx.put(f"{me}/{s1}/response", headers=hb, json={"answers": {q1: {"ids": [a]}}})
         assert r.status_code == 409 and "마감됐어요" in r.text, r.text
         print("  OK  마감 후 409")
+
+        # 결과·엑셀·상점 (task 10): s1 은 ANON + 같은 팀, a→b, b→a 로 서로 1표 = 팀 동점
+        import io
+        from openpyxl import load_workbook
+        res = httpx.get(f"{mg}/{s1}/results", headers=hs)
+        assert res.status_code == 200, res.text
+        nr = {(n["kind"], n["id"]) for n in res.json()["nonrespondents"]}
+        assert ("MEMBER", a) not in nr and ("MEMBER", b) not in nr and res.json()["response_count"] == 2
+        for sv, nm in ((s1, "ANON"), (s2, "ANON_STRICT")):
+            lst = httpx.get(f"{mg}/{sv}/responses", headers=hs).json()["items"]
+            assert len(lst) == 2 and all({"member_id", "user_id", "name", "submitted_at", "kind"}.isdisjoint(i) for i in lst), lst
+            assert len(lst[0]["submitted_date"]) == 10
+            x = httpx.get(f"{mg}/{sv}/export.xlsx", headers=hs)
+            assert x.status_code == 200, x.text
+            ws = load_workbook(io.BytesIO(x.content)).active
+            head = [c.value for c in ws[1]]
+            assert "이름" not in head and "제출 시각" not in head and "제출 날짜" in head and ws.max_row == 3, head
+        print("  OK  익명 결과: 미응답자에 응답자 없음, 응답 목록에 식별값 없음, 엑셀 헤더에 이름·제출 시각 없음")
+
+        pv = httpx.get(f"{mg}/{s1}/rewards/preview", headers=hs).json()
+        assert pv["can_give"] and len(pv["items"]) == 1 and pv["items"][0]["kind"] == "team"
+        rows_ = pv["items"][0]["rows"]
+        assert {r["member_id"] for r in rows_} == {a, b} and all(r["checked"] and r["tie"] for r in rows_), rows_
+        assert pv["items"][0]["default_reason"] == "베스트협력상" and pv["items"][0]["given"] is None
+
+        async def plus(mid):
+            db.expire_all()
+            return (await db.execute(select(Member.total_plus_score).where(Member.id == mid))).scalar() or 0
+        before = await plus(b)
+        body = {"items": [{"question_id": q1, "member_ids": [b], "score": 1, "reason": "베스트협력상"}]}
+        r = httpx.post(f"{mg}/{s1}/rewards", headers=hs, json=body)
+        assert r.status_code == 200, r.text
+        rid_ = r.json()["given"][0]["reward_id"]
+        assert await plus(b) == before + 1
+        assert httpx.post(f"{mg}/{s1}/rewards", headers=hs, json=body).status_code == 409
+        assert await plus(b) == before + 1
+        assert httpx.get(f"{mg}/{s1}/rewards/preview", headers=hs).json()["items"][0]["given"]["reward_id"] == rid_
+        assert httpx.delete(f"{mg}/{s1}/rewards/{rid_}", headers=hs).status_code == 200
+        assert await plus(b) == before
+        assert httpx.delete(f"{mg}/{s1}/rewards/{rid_}", headers=hs).status_code == 409
+        r = httpx.post(f"{mg}/{s1}/rewards", headers=hs, json=body)  # 취소 뒤엔 다시 지급 가능
+        assert r.status_code == 200, r.text
+        assert httpx.delete(f"{mg}/{s1}/rewards/{r.json()['given'][0]['reward_id']}", headers=hs).status_code == 200
+        assert await plus(b) == before
+        print("  OK  상점: 지급 +1 → 재지급 409 → 취소 원복 → 재지급 가능")
     finally:
         await db.rollback()
-        att = (await db.execute(select(Attendance).where(Attendance.session_id == sid, Attendance.member_id == a))).scalars().first()
+        att =(await db.execute(select(Attendance).where(Attendance.session_id == sid, Attendance.member_id == a))).scalars().first()
         if att is not None:
             if created_att:
                 await db.delete(att)

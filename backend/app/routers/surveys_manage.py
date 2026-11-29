@@ -1,21 +1,28 @@
 """설문 운영진 API — 만들기·저장·상태 (설계 3.1)."""
 import copy
+import io
 import json
 import secrets
+import uuid
 from datetime import datetime, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.deps import get_current_cohort_id, get_db, require_staff, require_staff_or_viewer, resolve_current_user_row
-from app.models import (Member, PushSubscription, Session, Survey, SurveyResponse, SurveyReward, Team)
+from app.models import (Ledger, Member, PushSubscription, Session, Survey, SurveyParticipation, SurveyResponse,
+                        SurveyReward, Team, User)
 from app.schemas.survey import SurveyCreate, SurveyOut, SurveySave, SurveySettings
+from app.services.merit import apply_merit, revert_ledger
 from app.services.survey_diff import apply_acks, classify
+from app.services.survey_identity import anon_key
+from app.services.survey_results import aggregate, answer_text, reward_preview
 from app.services.survey_presets import PRESETS
 from app.services.survey_roster import build_snapshot
 from app.services.survey_schema import iter_questions, validate_schema
@@ -474,3 +481,239 @@ async def restore(sid: int, db: AsyncSession = Depends(get_db),
     await db.commit()
     await db.refresh(s)
     return _out(s)
+
+
+# ── 결과·응답·엑셀·리마인드·상점 (설계 6~7) ───────────────────────────────────────
+
+class RewardItem(BaseModel):
+    question_id: str
+    member_ids: list[int] = Field(min_length=1)
+    score: int = Field(ge=1, le=100)
+    reason: str = Field(min_length=1, max_length=200)
+
+
+class RewardsIn(BaseModel):
+    items: list[RewardItem] = Field(min_length=1)
+
+
+async def _responses(db, sid) -> list[SurveyResponse]:
+    return list((await db.execute(select(SurveyResponse).where(SurveyResponse.survey_id == sid)
+                                  .order_by(SurveyResponse.id))).scalars().all())
+
+
+async def _nonrespondents(db, s: Survey, rows) -> list[dict]:
+    """안 낸 사람만. 익명은 응답 행에서 사람을 복원하지 않고 대상 쪽에서 anon_key 를 계산해 비교한다."""
+    aud = (s.snapshot or {}).get("audience") or {}
+    mids, uids = aud.get("member_ids") or [], aud.get("user_ids") or []
+    if s.anonymity == "NAMED":
+        dm = {r.member_id for r in rows if r.member_id}
+        du = {r.user_id for r in rows if r.user_id}
+    elif s.anonymity == "ANON":
+        keys = {r.anon_key for r in rows if r.anon_key}
+        dm = {m for m in mids if anon_key(s.id, "MEMBER", m) in keys}
+        du = {u for u in uids if anon_key(s.id, "USER", u) in keys}
+    else:
+        ps = (await db.execute(select(SurveyParticipation).where(SurveyParticipation.survey_id == s.id))).scalars().all()
+        dm, du = {p.member_id for p in ps if p.member_id}, {p.user_id for p in ps if p.user_id}
+    mm = [m for m in mids if m not in dm]
+    uu = [u for u in uids if u not in du]
+    mn = dict((await db.execute(select(Member.id, Member.name).where(Member.id.in_(mm)))).all()) if mm else {}
+    un = dict((await db.execute(select(User.id, User.display_name).where(User.id.in_(uu)))).all()) if uu else {}
+    return ([{"kind": "MEMBER", "id": m, "name": mn.get(m, str(m))} for m in mm]
+            + [{"kind": "USER", "id": u, "name": un.get(u, str(u))} for u in uu])
+
+
+async def _names(db, cohort_id, rows, with_respondents=True):
+    """응답 속 사람 ID -> 이름 (people/rank 답 + 실명이면 응답자)."""
+    mids, uids = set(), set()
+    for r in rows:
+        for v in (r.answers or {}).values():
+            if isinstance(v, dict):
+                ids = [i for i in (v.get("ids") or []) + (v.get("order") or []) if isinstance(i, int)]
+                mids.update(ids)
+                uids.update(ids)
+    if with_respondents:
+        mids |= {r.member_id for r in rows if r.member_id}
+        uids |= {r.user_id for r in rows if r.user_id}
+    mn = dict((await db.execute(select(Member.id, Member.name).where(Member.id.in_(mids), Member.cohort_id == cohort_id)))
+              .all()) if mids else {}
+    un = dict((await db.execute(select(User.id, User.display_name).where(User.id.in_(uids), User.cohort_id == cohort_id)))
+              .all()) if uids else {}
+    return mn, un
+
+
+def _date(r) -> str:
+    return r.submitted_at.astimezone(_KST).date().isoformat() if r.submitted_at else ""
+
+
+@router.get("/{sid}/results")
+async def results(sid: int, db: AsyncSession = Depends(get_db), cohort_id: int = Depends(get_current_cohort_id),
+                  _=Depends(require_staff_or_viewer)):
+    s = await _get(db, cohort_id, sid)
+    rows = await _responses(db, sid)
+    resp = [{"answers": r.answers or {}, "team_id": r.team_id} for r in rows]
+    mn, un = await _names(db, cohort_id, rows, with_respondents=False)
+    snap = s.snapshot or {}
+    aud = snap.get("audience") or {}
+    tids = [int(t) for t in (snap.get("teams") or {})]
+    tname = dict((await db.execute(select(Team.id, Team.name).where(Team.id.in_(tids)))).all()) if tids else {}
+    teams = [{"id": int(t), "name": tname.get(int(t), t), "member_count": len(ms),
+              "response_count": sum(1 for r in rows if r.team_id == int(t))} for t, ms in (snap.get("teams") or {}).items()]
+    return json.loads(json.dumps({
+        "status": s.status, "anonymity": s.anonymity, "closes_at": s.closes_at,
+        "response_count": len(rows), "target_count": len(aud.get("member_ids", [])) + len(aud.get("user_ids", [])),
+        "questions": aggregate(s.schema or {}, resp, s.anonymity),
+        "names": {"members": mn, "users": un},  # 후보 이름표(질문 결과의 사람 ID 용) — 응답자와 무관
+        "teams": teams, "nonrespondents": await _nonrespondents(db, s, rows)}, default=str))
+
+
+@router.get("/{sid}/responses")
+async def responses(sid: int, cursor: int = 0, limit: int = 50, db: AsyncSession = Depends(get_db),
+                    cohort_id: int = Depends(get_current_cohort_id), _=Depends(require_staff_or_viewer)):
+    s = await _get(db, cohort_id, sid)
+    limit, cursor = max(1, min(limit, 200)), max(cursor, 0)
+    rows = list((await db.execute(select(SurveyResponse).where(SurveyResponse.survey_id == sid)
+                                  .order_by(SurveyResponse.id).offset(cursor).limit(limit + 1))).scalars().all())
+    more, rows = len(rows) > limit, rows[:limit]
+    named = s.anonymity == "NAMED"
+    mn, un = await _names(db, cohort_id, rows, with_respondents=named)
+    out = []
+    for i, r in enumerate(rows):
+        d = {"id": str(r.id), "label": f"응답 {cursor + i + 1}", "answers": r.answers or {}, "submitted_date": _date(r)}
+        if named:  # 익명·완전 익명은 이름·종류·시각·수정 횟수를 아예 담지 않는다
+            d.update(kind=r.respondent_kind, member_id=r.member_id, user_id=r.user_id,
+                     name=mn.get(r.member_id) or un.get(r.user_id) or r.guest_name or "",
+                     submitted_at=r.submitted_at.isoformat() if r.submitted_at else None,
+                     edited=bool(r.edit_count))
+        out.append(d)
+    return {"items": out, "next_cursor": cursor + limit if more else None, "names": {"members": mn, "users": un}}
+
+
+@router.delete("/{sid}/responses/{rid}", status_code=204)
+async def delete_response(sid: int, rid: uuid.UUID, db: AsyncSession = Depends(get_db),
+                          cohort_id: int = Depends(get_current_cohort_id), _=Depends(require_staff)):
+    _trashed(await _get(db, cohort_id, sid))
+    r = (await db.execute(select(SurveyResponse).where(SurveyResponse.id == rid, SurveyResponse.survey_id == sid))).scalar_one_or_none()
+    if r is None:
+        raise HTTPException(404, "응답을 찾을 수 없어요")
+    await db.delete(r)
+    await db.commit()
+    return Response(status_code=204)
+
+
+@router.post("/{sid}/remind")
+async def remind(sid: int, request: Request, db: AsyncSession = Depends(get_db),
+                 cohort_id: int = Depends(get_current_cohort_id), _=Depends(require_staff)):
+    s = await _get(db, cohort_id, sid)
+    _need_status(s, "OPEN")
+    non = await _nonrespondents(db, s, await _responses(db, sid))
+    mids = [n["id"] for n in non if n["kind"] == "MEMBER"]
+    uids = [n["id"] for n in non if n["kind"] == "USER"]
+    conds = ([PushSubscription.member_id.in_(mids)] if mids else []) + ([PushSubscription.user_id.in_(uids)] if uids else [])
+    ids = list((await db.execute(select(PushSubscription.id).where(or_(*conds)))).scalars().all()) if conds else []
+    pool = getattr(request.app.state, "arq_pool", None)
+    if ids and pool is not None:
+        await pool.enqueue_job("task_send_push", payload={
+            "title": f"설문 마감 전 알림 — {s.title}", "body": "아직 응답하지 않으셨어요",
+            "url": f"/member/surveys/{s.id}", "tag": f"survey-remind-{s.id}"}, subscription_ids=ids)
+    return {"count": len(non), "devices": len(ids) if pool is not None else 0}
+
+
+@router.get("/{sid}/export.xlsx")
+async def export_xlsx(sid: int, db: AsyncSession = Depends(get_db), cohort_id: int = Depends(get_current_cohort_id),
+                      _=Depends(require_staff_or_viewer)):
+    from openpyxl import Workbook
+
+    s = await _get(db, cohort_id, sid)
+    rows = await _responses(db, sid)
+    named = s.anonymity == "NAMED"
+    mn, un = await _names(db, cohort_id, rows, with_respondents=named)
+    qs = [q for _, q in iter_questions(s.schema or {}) if q.get("type") != "info"]
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "응답"
+    ws.append((["이름", "구분", "제출 시각"] if named else ["번호", "제출 날짜"])
+              + [q.get("title", "") + (" (숨김)" if q.get("hidden") else "") for q in qs])
+    for i, r in enumerate(rows, 1):
+        head = ([mn.get(r.member_id) or un.get(r.user_id) or r.guest_name or "", r.respondent_kind,
+                 r.submitted_at.astimezone(_KST).strftime("%Y-%m-%d %H:%M") if r.submitted_at else ""]
+                if named else [i, _date(r)])
+        ws.append(head + [answer_text(q, (r.answers or {}).get(q["id"]), mn, un) for q in qs])
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             headers={"Content-Disposition": f"attachment; filename=survey-{sid}.xlsx"})
+
+
+@router.get("/{sid}/rewards/preview")
+async def rewards_preview(sid: int, db: AsyncSession = Depends(get_db), cohort_id: int = Depends(get_current_cohort_id),
+                          _=Depends(require_staff_or_viewer)):
+    s = await _get(db, cohort_id, sid)
+    resp = [{"answers": r.answers or {}, "team_id": r.team_id} for r in await _responses(db, sid)]
+    items = reward_preview(s.schema or {}, resp, s.snapshot or {})
+    ids = {r["member_id"] for it in items for r in it["rows"]}
+    mn = dict((await db.execute(select(Member.id, Member.name).where(Member.id.in_(ids)))).all()) if ids else {}
+    paid = {r.question_id: r for r in (await db.execute(select(SurveyReward).where(
+        SurveyReward.survey_id == sid, SurveyReward.cancelled_at.is_(None)))).scalars().all()}
+    for it in items:
+        for r in it["rows"]:
+            r["name"] = mn.get(r["member_id"], str(r["member_id"]))
+        p = paid.get(it["question_id"])
+        it["given"] = {"reward_id": p.id, "member_ids": p.member_ids, "score": p.score, "reason": p.reason,
+                       "given_at": str(p.given_at)} if p else None
+    return {"can_give": s.status == "CLOSED", "items": items}
+
+
+@router.post("/{sid}/rewards")
+async def give_rewards(sid: int, body: RewardsIn, db: AsyncSession = Depends(get_db),
+                       cohort_id: int = Depends(get_current_cohort_id), user: dict = Depends(require_staff)):
+    s = await _get(db, cohort_id, sid, for_update=True)
+    _trashed(s)
+    if s.status != "CLOSED":
+        raise HTTPException(409, "마감된 설문만 상점을 줄 수 있어요")
+    valid = {it["question_id"] for it in reward_preview(s.schema or {}, [], s.snapshot or {})}
+    qids = [i.question_id for i in body.items]
+    if len(set(qids)) != len(qids) or not set(qids) <= valid:
+        raise HTTPException(400, "상점을 줄 수 없는 질문이에요")
+    if (await db.execute(select(SurveyReward.id).where(
+            SurveyReward.survey_id == sid, SurveyReward.question_id.in_(qids), SurveyReward.cancelled_at.is_(None)).limit(1))).first():
+        raise HTTPException(409, "이미 상점을 준 질문이에요")
+    want = {m for i in body.items for m in i.member_ids}
+    members = {m.id: m for m in (await db.execute(select(Member).where(
+        Member.id.in_(want), Member.cohort_id == cohort_id).with_for_update())).scalars().all()}
+    if set(members) != want:
+        raise HTTPException(400, "이 기수 사람이 아닌 대상이 있어요")
+    me = await resolve_current_user_row(db, user)
+    out = []
+    try:
+        for it in body.items:
+            mids = list(dict.fromkeys(it.member_ids))
+            ledgers = [await apply_merit(db, members[m], it.score, it.reason, user["username"], s.team_session_id) for m in mids]
+            rw = SurveyReward(survey_id=sid, question_id=it.question_id, ledger_ids=[l.id for l in ledgers], member_ids=mids,
+                              score=it.score, reason=it.reason, given_by_user_id=me.id if me else None)
+            db.add(rw)
+            await db.flush()
+            out.append({"reward_id": rw.id, "question_id": it.question_id, "member_ids": mids})
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, "이미 상점을 준 질문이에요")
+    return {"given": out}
+
+
+@router.delete("/{sid}/rewards/{reward_id}")
+async def cancel_reward(sid: int, reward_id: int, db: AsyncSession = Depends(get_db),
+                        cohort_id: int = Depends(get_current_cohort_id), _=Depends(require_staff)):
+    await _get(db, cohort_id, sid)
+    rw = (await db.execute(select(SurveyReward).where(SurveyReward.id == reward_id, SurveyReward.survey_id == sid)
+                           .with_for_update())).scalar_one_or_none()
+    if rw is None:
+        raise HTTPException(404, "상점 지급 기록을 찾을 수 없어요")
+    if rw.cancelled_at is not None:
+        raise HTTPException(409, "이미 취소됐어요")
+    for l in (await db.execute(select(Ledger).where(Ledger.id.in_(rw.ledger_ids)))).scalars().all():  # 이미 지운 행은 건너뜀
+        await revert_ledger(db, l)
+    rw.cancelled_at = _now()
+    await db.commit()
+    return {"cancelled": reward_id}
