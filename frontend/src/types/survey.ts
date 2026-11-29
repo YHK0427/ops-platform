@@ -301,6 +301,9 @@ export interface SurveyResults {
 }
 
 /** GET /surveys/manage/{id}/responses 한 줄 — 익명이면 이름·종류·시각·수정 여부가 아예 없다 */
+/** 응답 목록의 파일 이름표 — 익명이면 원래 이름 대신 "파일-N.확장자" */
+export type SurveyFileNames = Record<string, { name: string; size: number }>;
+
 export interface SurveyResponseItem {
     id: string;
     label: string;              // "응답 N"

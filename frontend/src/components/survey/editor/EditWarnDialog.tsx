@@ -2,9 +2,9 @@ import { useState, type ReactNode } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
-import type { Audience, Blocked, NeedsAck, Survey, SurveyQuestion } from "@/types/survey";
+import type { Anonymity, Audience, Blocked, NeedsAck, Survey, SurveyQuestion } from "@/types/survey";
 import { cloneQuestion, hasPeopleQuestion, reduce, type EditorDoc } from "./useEditorState";
-import { AUD_LABEL } from "./SettingsSheet";
+import { ANON_LABEL, AUD_LABEL } from "./SettingsSheet";
 import { fmtWhen } from "./PublishDialog";
 
 /** 받침 있으면 을, 없으면 를 */
@@ -64,6 +64,8 @@ function revertNeed(d: EditorDoc, n: NeedsAck, server: Survey, rename?: string):
             return reduce(d, { type: "settings", patch: { closes_at: server.closes_at } });
         case "audience_reduced":
             return reduce(d, { type: "settings", patch: { audience: server.audience, audience_member_ids: server.audience_member_ids, audience_user_ids: server.audience_user_ids } });
+        case "anonymity_strengthened":
+            return reduce(d, { type: "settings", patch: { anonymity: server.anonymity } });
         default:
             return d;
     }
@@ -120,6 +122,17 @@ function needText(n: NeedsAck): { head: string; sub?: string; yes: Choice; no: C
                 yes: ["줄이기", "이미 받은 답은 그대로 남아요."],
                 no: ["원래대로", `'${AUD_LABEL[d.old as Audience] ?? d.old}'(으)로 둬요`],
             };
+        case "anonymity_strengthened": {
+            const to = ANON_LABEL[d.new as Anonymity] ?? "익명", from = ANON_LABEL[d.old as Anonymity] ?? "실명";
+            return {
+                head: `이미 받은 응답도 ${to}으로 바뀌어요 — 되돌릴 수 없어요`,
+                sub: `응답 ${k}개`,
+                yes: [`${to}으로 바꾸기`, d.new === "ANON_STRICT"
+                    ? "이름·제출 시각·수정 기록을 지우고 날짜만 남겨요. 이미 낸 사람도 더는 고칠 수 없어요."
+                    : "운영진 화면·엑셀에서 응답자 이름과 제출 시각이 사라져요. 낸 사람은 마감 전까지 계속 고칠 수 있어요."],
+                no: ["그대로 두기", `${from}으로 둬요`],
+            };
+        }
         default:
             return { head: "응답에 영향을 주는 변경이에요", yes: ["바꾸기", ""], no: ["원래대로", ""] };
     }
@@ -338,6 +351,7 @@ export function EditRulesList() {
                 <span>필수로 바꾸기 <span className={note}>(이미 낸 사람은 그대로)</span></span>
                 <span>고르는 수 줄이기 <span className={note}>(넘게 고른 답 표시)</span></span>
                 <span>마감 앞당기기, 대상 줄이기</span>
+                <span>더 익명으로 <span className={note}>(받은 응답도 바뀌고 되돌릴 수 없어요)</span></span>
             </div>
             <div className={row}>
                 <b className="text-rose-700">막아둬요</b>

@@ -112,8 +112,8 @@ export default function SurveyResults() {
                 {anon && <p className="text-[13px] text-[var(--color-text-secondary)]">{ANON_NOTE[r.anonymity as keyof typeof ANON_NOTE]}</p>}
 
                 {tab === "summary" && <Summary s={s} r={r} />}
-                {tab === "question" && <ByQuestion s={s} r={r} items={items} names={names} strict={strict} />}
-                {tab === "person" && !strict && <PerPerson s={s} items={items} names={names} anon={anon} />}
+                {tab === "question" && <ByQuestion s={s} r={r} items={items} names={names} strict={strict} files={resp?.files ?? {}} />}
+                {tab === "person" && !strict && <PerPerson s={s} items={items} names={names} anon={anon} files={resp?.files ?? {}} />}
 
                 <div className="flex flex-wrap justify-end gap-2 pt-1">
                     <button type="button" onClick={excel} disabled={excelBusy} className={cn(btn, "hidden md:block")}>{excelBusy ? "받는 중…" : "엑셀로 받기"}</button>

@@ -1,13 +1,13 @@
 import { useState } from "react";
 import { cn } from "@/lib/utils";
 import type { ResultProps } from "@/components/survey/questions/common";
-import type { Survey, SurveyResponseItem, SurveyResults } from "@/types/survey";
+import type { Survey, SurveyFileNames, SurveyResponseItem, SurveyResults } from "@/types/survey";
 import { QuestionCard, card, questionsOf } from "./Summary";
-import { answerText, whoOf } from "./PerPerson";
+import { FileLinks, answerText, whoOf } from "./PerPerson";
 
 /** 질문 하나를 골라 그 질문의 답을 전부 */
-export function ByQuestion({ s, r, items, names, strict }: {
-    s: Survey; r: SurveyResults; items: SurveyResponseItem[]; names: NonNullable<ResultProps["names"]>;
+export function ByQuestion({ s, r, items, names, strict, files }: {
+    s: Survey; r: SurveyResults; items: SurveyResponseItem[]; names: NonNullable<ResultProps["names"]>; files: SurveyFileNames;
     /** 완전 익명 — "응답 N" 번호로도 질문끼리 이어 볼 수 없게 답만 보여준다 */
     strict?: boolean;
 }) {
@@ -33,7 +33,8 @@ export function ByQuestion({ s, r, items, names, strict }: {
                         {rows.map(({ it, t }) => (
                             <li key={it.id} className="flex flex-col gap-0.5 py-2.5 text-sm sm:flex-row sm:gap-4">
                                 {!strict && <span className="shrink-0 text-[var(--color-text-secondary)] sm:w-28 sm:truncate">{whoOf(it)}</span>}
-                                <span className="min-w-0 whitespace-pre-wrap break-words">{t}</span>
+                                {q.type === "file" ? <FileLinks sid={s.id} answer={it.answers[q.id]} files={files} />
+                                    : <span className="min-w-0 whitespace-pre-wrap break-words">{t}</span>}
                             </li>
                         ))}
                     </ul>

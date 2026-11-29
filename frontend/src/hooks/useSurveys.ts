@@ -7,7 +7,7 @@ import publicApi from "@/lib/publicApi";
 import { ledgerKeys } from "@/hooks/useLedger";
 import type {
     Answers, Blocked, MySurveyList, NeedsAck, PublicLoginRequired, RespondentSurvey, RewardPreview, Survey, SurveyListItem,
-    SurveyResponseItem, SurveyResults, SurveySaveBody,
+    SurveyFileNames, SurveyResponseItem, SurveyResults, SurveySaveBody,
 } from "@/types/survey";
 
 const M = "/surveys/manage";
@@ -81,7 +81,8 @@ export function useSaveSurvey(id: number, h: SaveHandlers = {}) {
             if (r?.status === 409 && Array.isArray(r.data?.needs_ack)) return h.onNeedsAck?.(r.data.needs_ack);
             if (r?.status === 409 && typeof r.data?.version === "number") return h.onConflict?.(r.data.version);
             if (r?.status === 422 && Array.isArray(r.data?.blocked)) return h.onBlocked?.(r.data.blocked);
-            toast.error(apiErrorMessage(e));
+            // 시작된 설문 저장 검사(422 {errors}) — 자동 저장이 같은 오류로 거듭 실패해도 토스트는 하나만 (id 로 덮어쓰기)
+            toast.error(apiErrorMessage(e), { id: `survey-save-${id}`, description: r?.status === 422 ? "고치면 다시 자동 저장돼요" : undefined });
         },
     });
 }
@@ -125,16 +126,18 @@ export function useSurveyResponses(id: number | undefined) {
         queryFn: async () => {
             const items: SurveyResponseItem[] = [];
             const names = { members: {} as Record<string, string>, users: {} as Record<string, string> };
+            const files: SurveyFileNames = {};
             let cursor: number | null = 0;
             while (cursor !== null) {
-                const d: { items: SurveyResponseItem[]; next_cursor: number | null; names: typeof names } =
+                const d: { items: SurveyResponseItem[]; next_cursor: number | null; names: typeof names; files?: SurveyFileNames } =
                     (await api.get(`${M}/${id}/responses`, { params: { cursor, limit: 200 } })).data;
                 items.push(...d.items);
                 Object.assign(names.members, d.names.members);
                 Object.assign(names.users, d.names.users);
+                Object.assign(files, d.files ?? {});
                 cursor = d.next_cursor;
             }
-            return { items, names };
+            return { items, names, files };
         },
     });
 }
@@ -152,12 +155,23 @@ export function useDeleteResponse(id: number) {
     });
 }
 
+const safeName = (s: string) => s.replace(/[\\/:*?"<>|]/g, "_");
+
 export async function downloadSurveyExcel(id: number, title: string) {
-    const res = await api.get(`${M}/${id}/export.xlsx`, { responseType: "blob" });
+    await saveBlob(`${M}/${id}/export.xlsx`, `${safeName(title || "설문")}_응답.xlsx`);
+}
+
+/** 응답에 붙은 파일 — 로그인 토큰이 있어야 해서 그냥 링크로는 못 열고 blob 으로 받는다 */
+export async function downloadSurveyFile(id: number, fileId: string, name: string) {
+    await saveBlob(`${M}/${id}/files/${fileId}`, safeName(name));
+}
+
+async function saveBlob(path: string, name: string) {
+    const res = await api.get(path, { responseType: "blob" });
     const url = URL.createObjectURL(res.data as Blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${(title || "설문").replace(/[\\/:*?"<>|]/g, "_")}_응답.xlsx`;
+    a.download = name;
     document.body.appendChild(a);
     a.click();
     a.remove();

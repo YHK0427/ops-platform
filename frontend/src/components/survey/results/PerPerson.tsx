@@ -1,12 +1,12 @@
 /* eslint-disable react-refresh/only-export-components -- 컴포넌트와 헬퍼를 한 파일에 둔다 (HMR 경고일 뿐) */
 import { useMemo, useState } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
-import { useDeleteResponse } from "@/hooks/useSurveys";
+import { downloadSurveyFile, useDeleteResponse } from "@/hooks/useSurveys";
 import { peopleNames, type ResultProps } from "@/components/survey/questions/common";
 import { matchName } from "@/components/survey/questions/people";
-import type { AnswerValue, Survey, SurveyQuestion, SurveyResponseItem } from "@/types/survey";
+import type { AnswerValue, Survey, SurveyFileNames, SurveyQuestion, SurveyResponseItem } from "@/types/survey";
 import { card, questionsOf } from "./Summary";
 
 type Names = NonNullable<ResultProps["names"]>;
@@ -50,6 +50,36 @@ export function answerText(q: SurveyQuestion, a: AnswerValue | undefined, names:
     }
 }
 
+const kb = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
+
+/** 파일 답 → 내려받기 버튼들 (로그인 토큰이 필요해 blob 으로 받는다) */
+export function FileLinks({ sid, answer, files }: { sid: number; answer: AnswerValue | undefined; files: SurveyFileNames }) {
+    const [busy, setBusy] = useState<string | null>(null);
+    const ids = ((answer as { file_ids?: string[] } | undefined)?.file_ids ?? []);
+    if (!ids.length) return null;
+    const get = async (fid: string, name: string) => {
+        if (busy) return;
+        setBusy(fid);
+        try { await downloadSurveyFile(sid, fid, name); } catch { toast.error("파일을 내려받지 못했어요"); } finally { setBusy(null); }
+    };
+    return (
+        <span className="flex flex-col items-start gap-1.5">
+            {ids.map((fid, i) => {
+                const f = files[fid];
+                const name = f?.name ?? `파일-${i + 1}`;
+                return (
+                    <button key={fid} type="button" onClick={() => void get(fid, name)} disabled={!f || busy === fid}
+                        className="flex min-h-[40px] max-w-full items-center gap-2 rounded-lg border border-[var(--color-border)] bg-white px-3 text-left text-sm font-semibold text-sky-800 hover:bg-sky-50 disabled:opacity-50">
+                        {busy === fid ? <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden /> : <Download className="h-4 w-4 shrink-0" aria-hidden />}
+                        <span className="min-w-0 truncate">{name}</span>
+                        {f && <span className="shrink-0 text-xs font-normal text-[var(--color-text-secondary)]">{kb(f.size)}</span>}
+                    </button>
+                );
+            })}
+        </span>
+    );
+}
+
 /** 실명이면 이름, 익명이면 "응답 N" */
 export const whoOf = (it: SurveyResponseItem) => it.name || it.label;
 
@@ -62,7 +92,7 @@ function when(it: SurveyResponseItem) {
 type Kind = "ALL" | "MEMBER" | "USER" | "GUEST";
 const KIND_LABEL: Record<Kind, string> = { ALL: "전체", MEMBER: "기수원", USER: "운영진", GUEST: "계정 없음" };
 
-export function PerPerson({ s, items, names, anon }: { s: Survey; items: SurveyResponseItem[]; names: Names; anon: boolean }) {
+export function PerPerson({ s, items, names, anon, files }: { s: Survey; items: SurveyResponseItem[]; names: Names; anon: boolean; files: SurveyFileNames }) {
     const del = useDeleteResponse(s.id);
     const [query, setQuery] = useState("");
     const [kind, setKind] = useState<Kind>("ALL");
@@ -139,7 +169,8 @@ export function PerPerson({ s, items, names, anon }: { s: Survey; items: SurveyR
                         return (
                             <div key={q.id} className="flex flex-col gap-1">
                                 <span className="text-[13px] text-[var(--color-text-secondary)]">{q.title || "제목 없는 질문"}</span>
-                                {t ? <span className={cn("whitespace-pre-wrap break-words text-[15px]", q.type !== "long" && "font-bold")}>{t}</span>
+                                {t && q.type === "file" ? <FileLinks sid={s.id} answer={cur.answers[q.id]} files={files} />
+                                    : t ? <span className={cn("whitespace-pre-wrap break-words text-[15px]", q.type !== "long" && "font-bold")}>{t}</span>
                                     : <span className="text-sm text-[var(--color-text-muted)]">답 안 함</span>}
                             </div>
                         );

@@ -698,7 +698,7 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
 
             <SettingsSheet open={settingsOpen} onOpenChange={setSettingsOpen} mobile={mobile} settings={s} schema={schema}
                 onChange={(patch) => dispatch({ type: "settings", patch })} responseCount={responses} savedAnonymity={latest.anonymity}
-                opensAt={latest.status === "SCHEDULED" ? latest.opens_at : null} />
+                opensAt={latest.status === "SCHEDULED" ? latest.opens_at : null} surveyId={sid} status={latest.status} />
             {publishOpen && <PublishDialog open onOpenChange={setPublishOpen} survey={latest} settings={s} schema={schema} flush={flush}
                 onOpenSettings={() => { setPublishOpen(false); setSettingsOpen(true); }} />}
             <ShareDialog open={shareOpen} onOpenChange={setShareOpen} token={latest.public_token} />

@@ -1,9 +1,12 @@
 /* eslint-disable react-refresh/only-export-components -- 컴포넌트와 헬퍼를 한 파일에 둔다 (HMR 경고일 뿐) */
 import { useState, type ReactNode } from "react";
+import { Loader2, RefreshCw } from "lucide-react";
+import { toast } from "sonner";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
-import type { Anonymity, Audience, SurveySchema, SurveySettings } from "@/types/survey";
+import type { Anonymity, Audience, SurveySchema, SurveySettings, SurveyStatus } from "@/types/survey";
 import { useMembers } from "@/hooks/useMembers";
+import { useSurveyAction } from "@/hooks/useSurveys";
 import { MemberChecklist } from "@/components/survey/questions/people";
 import { hasPeopleQuestion } from "./useEditorState";
 
@@ -52,16 +55,36 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
     );
 }
 
+/** 시작한 뒤 들어온 기수원·바뀐 명단을 반영 — 이미 받은 답의 팀·후보는 서버가 그대로 둔다 */
+function RefreshRoster({ id }: { id: number }) {
+    const act = useSurveyAction(id, "refresh-snapshot");
+    return (
+        <div className="flex flex-col gap-1 rounded-xl bg-[var(--color-muted)] px-3 py-2.5">
+            <button type="button" disabled={act.isPending}
+                onClick={() => act.mutateAsync(undefined).then(() => toast.success("명단을 다시 불러왔어요")).catch(() => { /* 훅이 토스트 */ })}
+                className="flex h-11 items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-white text-sm font-semibold hover:bg-[var(--color-hover)] disabled:opacity-50">
+                {act.isPending ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <RefreshCw className="h-4 w-4" aria-hidden />}
+                명단 다시 불러오기
+            </button>
+            <span className="text-xs leading-relaxed text-[var(--color-text-secondary)]">
+                시작한 뒤 새로 들어온 기수원·운영진을 응답 대상에 넣어요. 이미 받은 답의 팀·후보는 그대로예요.
+            </span>
+        </div>
+    );
+}
+
 /**
  * 설정 — 컴퓨터는 오른쪽 패널, 휴대폰은 아래에서 올라오는 시트. 바꾸면 바로 문서에 들어가고 자동 저장된다.
  * savedAnonymity: 응답이 있을 때 서버에 저장된 값 — 그보다 실명 쪽으로는 못 고른다.
  */
-export function SettingsSheet({ open, onOpenChange, mobile, settings: s, schema, onChange, responseCount, savedAnonymity, opensAt }: {
+export function SettingsSheet({ open, onOpenChange, mobile, settings: s, schema, onChange, responseCount, savedAnonymity, opensAt, surveyId, status }: {
     open: boolean; onOpenChange: (v: boolean) => void; mobile: boolean;
     settings: SurveySettings; schema: SurveySchema; onChange: (patch: Partial<SurveySettings>) => void;
     responseCount: number; savedAnonymity: Anonymity;
     /** 예약된 시작 시각 — 마감이 그보다 앞이면 알린다 */
     opensAt?: string | null;
+    /** 시작·예약된 설문이면 "명단 다시 불러오기" */
+    surveyId?: number; status?: SurveyStatus;
 }) {
     const people = hasPeopleQuestion(schema);
     const team = hasSameTeam(schema);
@@ -116,6 +139,7 @@ export function SettingsSheet({ open, onOpenChange, mobile, settings: s, schema,
                         사람 고르기 질문이 있으면 "링크 있는 누구나"는 못 골라요 (기수원 이름이 밖에 보여서).
                         {team && <b className="font-semibold text-violet-700"> 같은 팀원 질문이 있어 대상은 그 회차 팀원으로 자동이에요.</b>}
                     </p>
+                    {surveyId && status && ["OPEN", "PAUSED", "SCHEDULED"].includes(status) && <RefreshRoster id={surveyId} />}
                 </Group>
 
                 <label className="flex flex-col gap-1.5 text-sm font-bold">
