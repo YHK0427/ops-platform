@@ -232,9 +232,13 @@ async def announcement_landing(
 # 그래서 nginx 가 '미리보기 크롤러'일 때만 이리로 보낸다(사람은 그대로 SPA 로 간다).
 # 덕분에 공유되는 모든 주소가 한 곳에서 제목을 갖는다.
 
-def _preview_page(title: str, desc: str, path: str) -> str:
+def _preview_page(title: str, desc: str, path: str, escape: bool = False) -> str:
     """크롤러만 받는 페이지. 사람이 어쩌다 열어도 원래 주소로 보내준다."""
     t, d, p = html.escape(title), html.escape(desc), html.escape(path)
+    # 카카오톡 인앱 브라우저도 크롤러 UA 로 잡혀 이 페이지를 받는다. 링크만 있으면 제자리를 맴돌므로
+    # (설문 /f/ 링크) redirect.js 를 실어 인앱 탈출을 시킨다. 크롤러는 JS 를 안 돌려 영향 없다.
+    body = ('<p id="msg">이동 중입니다…</p><script src="/go/redirect.js"></script>' if escape
+            else f'<a href="{p}">{t}</a>')
     return f"""<!doctype html>
 <html lang="ko">
 <head>
@@ -251,7 +255,7 @@ def _preview_page(title: str, desc: str, path: str) -> str:
 <meta name="twitter:title" content="{t}">
 <meta name="twitter:description" content="{d}">
 </head>
-<body><a href="{p}">{t}</a></body>
+<body>{body}</body>
 </html>"""
 
 
@@ -300,7 +304,7 @@ async def crawler_preview(
 ):
     title, desc = await _describe(path, db)
     return Response(
-        content=_preview_page(title, desc, path),
+        content=_preview_page(title, desc, path, escape=path.split("?")[0].startswith("/f/")),
         media_type="text/html; charset=utf-8",
         headers={"X-Robots-Tag": "noindex, nofollow", "Cache-Control": "public, max-age=300"},
     )

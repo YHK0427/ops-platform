@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.deps import get_db, get_real_ip
 from app.models import Survey
-from app.routers.surveys_me import _is_open, _my_response, save_response, store_upload
+from app.routers.surveys_me import _VISIBLE, _is_open, _my_response, save_response, store_upload
 from app.services.survey_answers import RespondentCtx
 from app.services.survey_guard import guard_request, guard_upload
 from app.services.survey_identity import guest_hash
@@ -16,7 +16,6 @@ from app.services.survey_schema import respondent_view
 
 router = APIRouter(prefix="/public/surveys", tags=["surveys-public"])
 
-_VISIBLE = ("OPEN", "PAUSED", "CLOSED")
 _MAX_BODY = 50 * 1024 * 1024 + 64 * 1024
 
 
@@ -28,11 +27,15 @@ async def _survey(db, token, *, lock=False) -> Survey:
     return s
 
 
-def _ctx(s, token, name, ip) -> RespondentCtx:
-    if not isinstance(token, str) or not 16 <= len(token) <= 128:
-        raise HTTPException(422, "guest_token 이 필요해요")
+def _need_anyone(s):
     if s.audience != "ANYONE":
         raise HTTPException(403, "로그인이 필요한 설문이에요")
+
+
+def _ctx(s, token, name, ip) -> RespondentCtx:
+    _need_anyone(s)
+    if not isinstance(token, str) or not 16 <= len(token) <= 128:
+        raise HTTPException(422, "guest_token 이 필요해요")
     return RespondentCtx(kind="GUEST", cohort_id=s.cohort_id, guest_hash=guest_hash(token),
                          guest_name=name if isinstance(name, str) else None, ip=ip)
 
@@ -50,7 +53,7 @@ async def get_public(token: str, request: Request, db: AsyncSession = Depends(ge
          "confirm_message": s.confirm_message, "can_submit": _is_open(s), "name_required": s.anonymity == "NAMED",
          "schema": respondent_view(s.schema, s.shuffle_questions), "candidates": {},
          "submitted": None, "my_response": None}
-    if x_guest_token and s.anonymity != "ANON_STRICT":
+    if x_guest_token and 16 <= len(x_guest_token) <= 128 and s.anonymity != "ANON_STRICT":  # 이상한 토큰은 무시
         r = await _my_response(db, s, _ctx(s, x_guest_token, None, ip))
         d["submitted"] = r is not None
         if r is not None:
@@ -63,6 +66,8 @@ async def get_public(token: str, request: Request, db: AsyncSession = Depends(ge
 async def submit_public(token: str, body: dict, request: Request, db: AsyncSession = Depends(get_db)):
     ip = get_real_ip(request)
     await guard_request(request.app.state.arq_pool, ip)
+    s = await _survey(db, token)
+    _need_anyone(s)  # 잠그기 전에 거른다 — 로그인 설문 PUT 으로 행 잠금을 잡지 못하게
     s = await _survey(db, token, lock=True)
     ctx = _ctx(s, body.get("guest_token"), body.get("guest_name"), ip)
     return await save_response(db, s, body, ctx)

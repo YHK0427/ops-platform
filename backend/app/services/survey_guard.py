@@ -20,20 +20,22 @@ FILES_DIR = "/app/files"
 async def guard_request(redis, ip: str) -> None:
     if await redis.exists(f"survey_ban:{ip}"):
         raise HTTPException(429, "요청이 너무 많아요. 잠시 후 다시 시도해 주세요")
-    key = f"survey_rate:{ip}"
-    n = await redis.incr(key)
-    if n == 1:
-        await redis.expire(key, REQ_WINDOW)
+    n = await _count(redis, f"survey_rate:{ip}", 1, REQ_WINDOW)
     if n > REQ_LIMIT:
         await redis.set(f"survey_ban:{ip}", "1", ex=BAN_SECONDS)
         raise HTTPException(429, "요청이 너무 많아요. 잠시 후 다시 시도해 주세요")
 
 
 async def _count(redis, key: str, by: int, ttl: int | None) -> int:
-    v = await redis.incrby(key, by)
-    if ttl and v == by:
-        await redis.expire(key, ttl)
-    return v
+    # SET NX EX 로 키와 만료를 한 번에 만든 뒤 INCRBY — 사이에 죽어도 만료 없는 키가 남지 않는다.
+    if ttl:
+        await redis.set(key, 0, ex=ttl, nx=True)
+    return await redis.incrby(key, by)
+
+
+async def reset_survey_counters(redis, survey_id: int) -> None:
+    """운영진이 업로드를 다시 켤 때 — 안 지우면 다음 업로드에서 곧바로 또 막힌다."""
+    await redis.delete(f"survey_up_sn:{survey_id}", f"survey_up_sb:{survey_id}")
 
 
 async def guard_upload(redis, db, survey, ip: str, size: int) -> None:
@@ -51,7 +53,7 @@ async def guard_upload(redis, db, survey, ip: str, size: int) -> None:
     if sn > SURVEY_FILES or sb > SURVEY_BYTES:
         survey.guest_uploads_blocked = True
         await record_manual_event(db, "UPDATE", "surveys", f"설문 {survey.id} 공개 업로드 자동 차단",
-                                  row_id=str(survey.id), changes={"guest_uploads_blocked": [False, True],
+                                  row_id=str(survey.id), cohort_id=survey.cohort_id, changes={"guest_uploads_blocked": [False, True],
                                                                   "files_per_hour": sn, "bytes": sb})
         await db.commit()
         raise HTTPException(403, "업로드가 잠시 막혔어요")

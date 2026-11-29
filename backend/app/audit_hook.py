@@ -67,7 +67,7 @@ async def record_auth_event(
 async def record_manual_event(
     db, operation: str, table_name: str, entity_label: str,
     row_id: str | None = None, owner_member_id: int | None = None,
-    changes: dict | None = None, request_path: str | None = None,
+    changes: dict | None = None, request_path: str | None = None, cohort_id: int | None = None,
 ) -> None:
     """Core insert()/update()/delete() 문(예: 대량 삭제)은 ORM 세션을 거치지 않아
     after_flush 훅에 안 잡힌다 — 그런 자리에서 직접 호출한다. 커밋은 호출부에서
@@ -75,7 +75,7 @@ async def record_manual_event(
     from app.models import AuditLog
     await db.execute(insert(AuditLog.__table__).values(
         actor_label=get_actor_label(), actor_username=get_actor_username(),
-        actor_role=get_actor_role(), cohort_id=get_actor_cohort_id(),
+        actor_role=get_actor_role(), cohort_id=cohort_id or get_actor_cohort_id(),
         operation=operation, table_name=table_name, row_id=row_id,
         owner_member_id=owner_member_id, entity_label=entity_label,
         changes=changes, request_path=request_path or current_request_path.get(),

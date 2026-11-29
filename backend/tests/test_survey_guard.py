@@ -20,9 +20,16 @@ class FakeRedis:
     async def get(self, k):
         return self.d.get(k)
 
-    async def set(self, k, v, ex=None):
+    async def set(self, k, v, ex=None, nx=False):
+        if nx and k in self.d:
+            return None
         self.d[k] = v
         self.ttl[k] = ex
+        return True
+
+    async def delete(self, *ks):
+        for k in ks:
+            self.d.pop(k, None)
 
     async def incrby(self, k, n):
         self.d[k] = int(self.d.get(k, 0)) + n
@@ -85,7 +92,7 @@ def test_ip_over_300_in_10min_banned():
 
 def test_survey_upload_over_300_per_hour_blocks_survey(_free_disk):
     async def go():
-        r, db, s = FakeRedis(), FakeDb(), SimpleNamespace(id=7, guest_uploads_blocked=False)
+        r, db, s = FakeRedis(), FakeDb(), SimpleNamespace(id=7, guest_uploads_blocked=False, cohort_id=1)
         for i in range(300):  # IP 를 바꿔가며 — IP 한도(100)는 안 걸리고 설문 한도만 걸린다
             await g.guard_upload(r, db, s, f"10.0.{i // 50}.{i % 50}", MB)
         with pytest.raises(HTTPException) as e:
@@ -95,6 +102,21 @@ def test_survey_upload_over_300_per_hour_blocks_survey(_free_disk):
         with pytest.raises(HTTPException) as e:  # 이후엔 곧바로 거절
             await g.guard_upload(r, db, s, "10.9.9.8", MB)
         assert e.value.status_code == 403
+    run(go())
+
+
+def test_reenable_after_block_lets_next_upload_through():
+    async def go():
+        r, db, s = FakeRedis(), FakeDb(), SimpleNamespace(id=11, guest_uploads_blocked=False, cohort_id=1)
+        for i in range(300):
+            await g.guard_upload(r, db, s, f"10.1.{i // 50}.{i % 50}", MB)
+        with pytest.raises(HTTPException):
+            await g.guard_upload(r, db, s, "10.9.9.9", MB)
+        assert s.guest_uploads_blocked
+        s.guest_uploads_blocked = False  # 운영진 '다시 켜기'
+        await g.reset_survey_counters(r, 11)
+        await g.guard_upload(r, db, s, "10.9.9.9", MB)  # 다시 막히지 않는다
+        assert not s.guest_uploads_blocked
     run(go())
 
 

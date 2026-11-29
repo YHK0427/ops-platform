@@ -630,6 +630,23 @@ async def block_public_http(db):
         assert r.status_code == 200, r.text
         print("  OK  파일 소유 확인 (남의 토큰 422, 내 토큰 200)")
 
+        # 카카오톡 인앱(크롤러 UA)이 받는 /f/ 미리보기는 탈출 스크립트를 싣는다
+        pv = httpx.get("http://localhost:8000/go/__preview", params={"path": f"/f/{tok}"},
+                       headers={"user-agent": "KAKAOTALK 10.0"})
+        assert pv.status_code == 200 and '<script src="/go/redirect.js">' in pv.text and "__check_survey__ — 설문" in pv.text, pv.text
+        # 업로드 차단 → 운영진 다시 켜기 → 카운터 초기화돼 다시 막히지 않는다
+        await rd.set(f"survey_up_sn:{sid}", 300)
+        r = httpx.post(f"{pub}/{tok}/files", headers=ph, data={"question_id": "q_file01", "guest_token": tb},
+                       files={"file": ("b.txt", b"hi")})
+        assert r.status_code == 403, r.text
+        assert httpx.post(f"{mg}/{sid}/guest-uploads", headers=hs).status_code == 200
+        r = httpx.post(f"{pub}/{tok}/files", headers=ph, data={"question_id": "q_file01", "guest_token": "guest-token-cccccccccccccccc"},
+                       files={"file": ("b.txt", b"hi")})
+        assert r.status_code == 201, r.text
+        stored.append((await db.execute(select(SurveyFile.stored_name).where(
+            SurveyFile.id == __import__("uuid").UUID(r.json()["id"])))).scalar())
+        print("  OK  /f/ 인앱 탈출 스크립트, 업로드 차단 → 다시 켜기 → 업로드 성공")
+
         # MEMBERS 설문: 게스트는 제목만
         d2, r = await make("blank", form_schema, audience="MEMBERS")
         assert r.status_code == 200, r.text

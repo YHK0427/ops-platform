@@ -21,6 +21,7 @@ from app.models import (Ledger, Member, PushSubscription, Session, Survey, Surve
 from app.schemas.survey import SurveyCreate, SurveyOut, SurveySave, SurveySettings
 from app.services.merit import apply_merit, revert_ledger
 from app.services.survey_diff import apply_acks, classify
+from app.services.survey_guard import reset_survey_counters
 from app.services.survey_identity import anon_key
 from app.services.survey_results import aggregate, answer_text, reward_preview, safe_cell
 from app.services.survey_presets import PRESETS
@@ -442,12 +443,13 @@ async def reopen(sid: int, body: ReopenIn = Body(default_factory=ReopenIn), db: 
 
 
 @router.post("/{sid}/guest-uploads")
-async def guest_uploads(sid: int, db: AsyncSession = Depends(get_db),
+async def guest_uploads(sid: int, request: Request, db: AsyncSession = Depends(get_db),
                         cohort_id: int = Depends(get_current_cohort_id), _=Depends(require_staff)):
     s = await _get(db, cohort_id, sid)
     _trashed(s)
     s.guest_uploads_blocked = False
     await db.commit()
+    await reset_survey_counters(request.app.state.arq_pool, sid)
     return {"guest_uploads_blocked": False}
 
 
