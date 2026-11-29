@@ -311,7 +311,7 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
     const copyQs = (ids: string[]) => {
         if (!ids.length) return;
         clip.copy(qsOf(ids), sid);
-        toast.success(`질문 ${ids.length}개를 복사했어요`, { description: "다른 설문을 열면 Ctrl+V 나 맨 아래 \"붙여넣기\"로 넣어요" });
+        toast.success(`질문 ${ids.length}개를 복사했어요`, { description: mobile ? "다른 설문을 열고 맨 아래 \"붙여넣기\"로 넣어요" : "다른 설문을 열면 Ctrl+V 나 맨 아래 \"붙여넣기\"로 넣어요" });
     };
     /** 붙여넣기 — at 이 없으면 고른 질문(없으면 펼친 질문) 바로 뒤, 그것도 없으면 맨 끝 */
     const paste = (qs: SurveyQuestion[] | null, atEnd = false) => {
@@ -673,10 +673,7 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
                                 className="flex h-11 w-10 shrink-0 items-center justify-center rounded-lg border border-[var(--color-border)]">
                                 <Check className="h-5 w-5" />
                             </button>
-                            <button type="button" onClick={addPage} aria-label="페이지 추가"
-                                className="h-11 shrink-0 rounded-lg border border-violet-300 bg-violet-50 px-2 text-xs font-bold text-violet-700">
-                                +페이지
-                            </button>
+                            {/* +페이지는 접은 뒤 아래 막대에 — 여기 두면 종류 이름이 "하…"로 잘린다 (390px) */}
                             <button type="button" onClick={nextQuestionNow} {...keepFocus}
                                 className="h-11 shrink-0 rounded-lg bg-[var(--color-text-primary)] px-3 text-sm font-bold text-white">
                                 다음 질문

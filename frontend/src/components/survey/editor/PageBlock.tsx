@@ -62,6 +62,9 @@ const NOT_TEXT = ["checkbox", "radio", "button", "submit", "reset", "range", "co
 export const typing = (t: EventTarget | null) => t instanceof HTMLElement && (!!t.closest("textarea, select, [contenteditable=true]")
     || (t instanceof HTMLInputElement && !NOT_TEXT.includes(t.type)));
 
+/** 길게 눌러 선택 모드에 들어간 시각 — 손을 뗄 때 오는 click 이 새로 그려진 줄을 바로 다시 끄지 않게 */
+let longPressAt = 0;
+
 /** 카드 둘레 — Shift+클릭(컴퓨터) / 길게 누르기(휴대폰) 로 선택 */
 function Selectable({ id, ui, children }: { id: string; ui: EditorUI; children: ReactNode }) {
     const timer = useRef<number | null>(null);
@@ -83,7 +86,14 @@ function Selectable({ id, ui, children }: { id: string; ui: EditorUI; children: 
                 if (!ui.mobile || e.pointerType === "mouse" || typing(e.target) || (e.target as HTMLElement).closest("[data-drag-handle]")) return;
                 start.current = { x: e.clientX, y: e.clientY };
                 stop();
-                timer.current = window.setTimeout(() => { fired.current = true; navigator.vibrate?.(15); ui.startSelect(id); }, 500);
+                timer.current = window.setTimeout(() => {
+                    fired.current = true;
+                    longPressAt = Date.now();
+                    // 카드가 선택 줄로 바뀌어 이 div 는 손 떼는 걸 못 본다 — 창에서 받아 그 뒤 click 을 걸러낸다
+                    window.addEventListener("pointerup", () => { longPressAt = Date.now(); }, { once: true, capture: true });
+                    navigator.vibrate?.(15);
+                    ui.startSelect(id);
+                }, 500);
             }}
             onPointerMove={(e) => { if (start.current && Math.hypot(e.clientX - start.current.x, e.clientY - start.current.y) > 8) stop(); }}
             onPointerUp={stop} onPointerCancel={stop}>
@@ -98,7 +108,7 @@ function SelectRow({ q, ui }: { q: SurveyQuestion; ui: EditorUI }) {
     return (
         <label className={cn("flex min-h-[52px] cursor-pointer items-center gap-2.5 rounded-xl px-3 text-sm",
             on ? "border-2 border-[var(--color-accent)] bg-rose-50" : "border border-[var(--color-border)] bg-white")}>
-            <input type="checkbox" checked={on} onChange={() => ui.toggleSelect(q.id)} className="h-5 w-5 shrink-0 accent-[var(--color-accent-hover)]" />
+            <input type="checkbox" checked={on} onChange={() => { if (Date.now() - longPressAt > 400) ui.toggleSelect(q.id); }} className="h-5 w-5 shrink-0 accent-[var(--color-accent-hover)]" />
             <span className={cn("min-w-0 flex-1 truncate", on && "font-bold", !q.title && "text-[var(--color-text-muted)]")}>{q.title || "제목 없는 질문"}</span>
             <span className="shrink-0 text-xs text-[var(--color-text-secondary)]">{registry[q.type].label}</span>
         </label>

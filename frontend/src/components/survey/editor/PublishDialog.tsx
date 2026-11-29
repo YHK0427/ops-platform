@@ -38,7 +38,7 @@ export function ShareRow({ token, qrOpen = false }: { token: string | null; qrOp
     };
     if (!url) return null;
     return (
-        <div className="flex flex-col gap-2">
+        <div className="flex min-w-0 flex-col gap-2">
             <div className="flex flex-wrap items-center gap-2">
                 <span className="flex min-h-[44px] min-w-0 flex-[1_1_200px] items-center rounded-[10px] border border-[var(--color-border)] bg-[var(--color-muted)] px-3 text-[13px] text-[var(--color-text-secondary)]">
                     <span className="truncate select-all" title={url}>{url.replace(/^https?:\/\//, "")}</span>

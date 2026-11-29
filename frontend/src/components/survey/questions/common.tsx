@@ -166,7 +166,8 @@ export function OptionsEditor({ q, onChange, noun = "선택지", allowOther = fa
                 if (opts.length > 1) remove(o.id);
                 ctx.onOptionsDone?.();
             } else if (i < opts.length - 1) {
-                setFocusId(opts[i + 1].id);
+                // 이미 있는 칸 — 바로 옮긴다 (ref 만 바꾸면 다시 그려질 때까지, 즉 다음 글자가 앞 칸에 들어간 뒤에야 옮겨진다)
+                refs.current.get(opts[i + 1].id)?.focus();
             } else add();
         } else if (e.key === "Backspace" && !o.label && opts.length > 1) {
             e.preventDefault();
