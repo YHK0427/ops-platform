@@ -1095,7 +1095,9 @@ async def block_strengthen(db, cohort_id):
         assert httpx.put(f"{_ME}/{sid}/response", headers=hb, json={"answers": {"q_text01": {"text": "b1"}}}).status_code == 200
         r = _save(hs, d, anonymity="ANON")
         assert r.status_code == 409 and [x["kind"] for x in r.json()["needs_ack"]] == ["anonymity_strengthened"], r.text
-        r = _save(hs, d, anonymity="ANON", acks=[{"kind": "anonymity_strengthened", "ref": "anonymity"}])
+        r = _save(hs, d, anonymity="ANON", acks=[{"kind": "anonymity_strengthened", "ref": "anonymity:ANON_STRICT"}])
+        assert r.status_code == 409, "다른 단계로 한 확인은 무효"
+        r = _save(hs, d, anonymity="ANON", acks=[{"kind": "anonymity_strengthened", "ref": "anonymity:ANON"}])
         assert r.status_code == 200, r.text
         db.expire_all()
         rows = (await db.execute(select(SurveyResponse).where(SurveyResponse.survey_id == sid))).scalars().all()
@@ -1104,6 +1106,12 @@ async def block_strengthen(db, cohort_id):
         assert g["submitted"] and g["my_response"]["answers"]["q_text01"] == {"text": "a1"}, g
         lst = httpx.get(f"{_MG}/{sid}/responses", headers=hs).json()
         assert "내이름" not in str(lst) and "name" not in lst["items"][0], lst
+        from email.utils import formatdate
+        dl = httpx.get(f"{_MG}/{sid}/files/{fid}", headers=hs)
+        stored = (await db.execute(select(SurveyFile.stored_name).where(SurveyFile.id == fid))).scalar()
+        st = os.stat(f"/app/files/uploads/survey/{stored}")
+        assert dl.status_code == 200 and dl.headers["last-modified"] != formatdate(st.st_mtime, usegmt=True), dl.headers
+        assert "15:00:00 GMT" in dl.headers["last-modified"], dl.headers  # 한국 0시 = 전날 15시 GMT
         assert httpx.put(f"{_ME}/{sid}/response", headers=ha, json={"answers": {
             "q_text01": {"text": "a2"}, "q_file001": {"file_ids": [fid]}}}).status_code == 200
         db.expire_all()
@@ -1112,7 +1120,7 @@ async def block_strengthen(db, cohort_id):
         print("  OK  실명→익명(확인): anon_key 로 바뀌어 내 응답 보임, 재제출은 수정(행 2개), 파일 이름 숨김")
 
         d = httpx.get(f"{_MG}/{sid}", headers=hs).json()
-        r = _save(hs, d, anonymity="ANON_STRICT", acks=[{"kind": "anonymity_strengthened", "ref": "anonymity"}])
+        r = _save(hs, d, anonymity="ANON_STRICT", acks=[{"kind": "anonymity_strengthened", "ref": "anonymity:ANON_STRICT"}])
         assert r.status_code == 200, r.text
         db.expire_all()
         rows = (await db.execute(select(SurveyResponse).where(SurveyResponse.survey_id == sid))).scalars().all()
@@ -1178,6 +1186,21 @@ async def block_live_save(db, cohort_id):
         db.expire_all()
         assert (await db.execute(select(Survey.reminded_at).where(Survey.id == sid))).scalar() is None
         print("  OK  시작된 설문 구조 오류 저장 422 {errors}, 마감 바꾸면 reminded_at 초기화")
+
+        # 시작 뒤 고른 사람이 비활성돼도 기존 질문 때문에 저장이 막히지 않는다 (새 질문만 검사)
+        pick = {"id": "q_pick0001", "type": "people", "title": "골라", "description": "", "image": None, "required": False,
+                "hidden": False, "config": {"source": "PICK", "pick_ids": [a, b, x], "count_mode": "EXACT", "count": 1}}
+        d = _mk(hs, ids, [_text_q(), pick])
+        assert httpx.put(f"{_ME}/{d['id']}/response", headers=ha, json={"answers": {"q_text01": {"text": "a"}}}).status_code == 200
+        await db.execute(Member.__table__.update().where(Member.id == x).values(is_active=False))
+        await db.commit()
+        try:
+            r = _save(hs, d, title="__check_survey__ (고침)")
+            assert r.status_code == 200, r.text
+        finally:
+            await db.execute(Member.__table__.update().where(Member.id == x).values(is_active=True))
+            await db.commit()
+        print("  OK  고른 사람이 시작 뒤 비활성돼도 제목 고치기 저장 200")
 
         d = _mk(hs, ids, [_text_q()], audience="SELECTED", audience_member_ids=[a])
         sid2 = d["id"]

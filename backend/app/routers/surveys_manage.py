@@ -1,11 +1,14 @@
 """설문 운영진 API — 만들기·저장·상태 (설계 3.1)."""
 import copy
 import io
+import hashlib
 import json
 import os
+import random
 import secrets
 import uuid
 from datetime import datetime, timezone
+from email.utils import formatdate
 from typing import Optional
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -159,7 +162,10 @@ async def push_reselect(db, s: Survey, refs: list[str], arq_pool) -> int:
 # ── open (cron 도 부른다) ─────────────────────────────────────────────────────
 
 def _people_cfgs(schema):
+    """사람 고르기 질문 (지운·숨긴 질문은 뺀다 — 응답자에게 안 보인다)."""
     for _, q in iter_questions(schema or {}):
+        if q.get("hidden"):
+            continue
         cfg = q.get("config") or {}
         if q.get("type") == "people":
             yield q, cfg, cfg.get("count")
@@ -167,7 +173,9 @@ def _people_cfgs(schema):
             yield q, cfg["people_source"], cfg.get("top_n")
 
 
-async def _validate_open(db, survey, *, title=True) -> list[str]:
+async def _validate_open(db, survey, *, title=True, only=None) -> list[str]:
+    """only = 사람 출처를 검사할 질문 ID (None = 전부). 시작된 설문 저장은 새 질문만 —
+    시작 뒤 고른 사람이 비활성되거나 팀·회차가 지워져도 기존 질문 때문에 저장이 영영 막히지 않게."""
     errs = []
     if title and not (survey.title or "").strip():
         errs.append("제목을 입력해주세요.")
@@ -177,6 +185,8 @@ async def _validate_open(db, survey, *, title=True) -> list[str]:
     elif survey.audience == "SELECTED" and not (survey.audience_member_ids or survey.audience_user_ids):
         errs.append("선택한 대상이 없어요.")
     for q, cfg, _ in _people_cfgs(survey.schema):
+        if only is not None and q["id"] not in only:
+            continue
         src, sid, name = cfg.get("source"), cfg.get("session_id"), q.get("title") or q.get("id")
         if src == "SAME_TEAM":
             sid = sid or survey.team_session_id
@@ -266,6 +276,7 @@ async def _strengthen(db, s: Survey, old: str, new: str) -> list[str]:
         rev = {anon_key(s.id, "MEMBER", m): ("MEMBER", m) for m in mids} | {
             anon_key(s.id, "USER", u): ("USER", u) for u in uids}
         who = {r.id: rev.get(r.anon_key) for r in rows}
+    random.shuffle(rows)  # 참여 기록 id 순서가 응답 id 순서와 짝지어지지 않게
     for r in rows:
         k = who.get(r.id)
         if new == "ANON":
@@ -434,13 +445,16 @@ async def save_survey(sid: int, body: SurveySave, request: Request, db: AsyncSes
     renamed = {r for r, lab in new_l.items() if r in old_l and old_l[r] != lab}
     reselect = [r for r in body.notify_reselect if r in acked | renamed]
     old_anon, old_close = s.anonymity, s.closes_at
+    known = set((s.snapshot or {}).get("candidates") or {}) if s.snapshot is not None else {
+        q["id"] for _, q in iter_questions(s.schema or {})}
     s.title, s.description, s.schema = body.title, body.description, new_schema
     for k in _SETTING_KEYS:
         setattr(s, k, new_set[k])
     s.team_session_id = new_set["team_session_id"]
     s.schema_version = s.schema_version + 1
     if s.status != "DRAFT":  # 시작·예약된 설문은 저장도 시작 검사를 통과해야 한다 (응답자 화면이 깨지지 않게)
-        errs = await _validate_open(db, s, title=False)
+        errs = await _validate_open(db, s, title=False,
+                                    only={q["id"] for _, q in iter_questions(new_schema)} - known)
         if not errs and s.snapshot is not None:
             await refresh_snapshot_of(db, s, total)
             errs = (await _check_counts(db, s, s.snapshot))[1]
@@ -772,12 +786,16 @@ async def download_file(sid: int, file_id: uuid.UUID, db: AsyncSession = Depends
     if r is None or str(f.id) not in _file_ids(r.answers) or not os.path.exists(path):
         raise HTTPException(404, "파일을 찾을 수 없어요")
     name = (await _file_names(db, s, [r]))[str(f.id)]["name"]
-    return FileResponse(path, media_type=f.content_type, headers={
+    headers = {
         "Content-Disposition": "attachment; filename*=UTF-8''" + quote(name),
         "Content-Security-Policy": "default-src 'none'; sandbox",
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": "private, no-store",
-    })
+    }
+    if s.anonymity != "NAMED":  # FileResponse 는 디스크 mtime 으로 Last-Modified·ETag 를 만든다 → 올린 시각이 샌다
+        headers["Last-Modified"] = formatdate(kst_midnight(f.created_at or _now()).timestamp(), usegmt=True)
+        headers["ETag"] = '"' + hashlib.sha256(f"survey-file:{f.id}".encode()).hexdigest()[:32] + '"'
+    return FileResponse(path, media_type=f.content_type, headers=headers)
 
 
 @router.delete("/{sid}/responses/{rid}", status_code=204)
