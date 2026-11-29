@@ -43,7 +43,9 @@ function Row({ s, trash }: { s: SurveyListItem; trash: boolean }) {
         if (!confirm(msg)) return;
         del.mutate(s.id, { onSuccess: () => toast.success(s.response_count ? "휴지통으로 옮겼어요" : "지웠어요") });
     };
-    const open = () => { if (!trash) nav(`/surveys/${s.id}/edit`); };
+    // 응답을 받기 시작한 설문은 결과로, 작성 중·예약은 편집으로
+    const started = s.status === "OPEN" || s.status === "PAUSED" || s.status === "CLOSED";
+    const open = () => { if (!trash) nav(`/surveys/${s.id}/${started ? "results" : "edit"}`); };
     return (
         <li className="flex items-stretch rounded-2xl border border-gray-200 bg-white shadow-sm transition-colors hover:border-gray-300">
             <button type="button" onClick={open} disabled={trash} aria-label={`${title} 열기`}

@@ -4,9 +4,10 @@ import { toast } from "sonner";
 import api from "@/lib/api";
 import memberApi from "@/lib/memberApi";
 import publicApi from "@/lib/publicApi";
+import { ledgerKeys } from "@/hooks/useLedger";
 import type {
-    Answers, Blocked, MySurveyList, NeedsAck, PublicLoginRequired, RespondentSurvey, Survey, SurveyListItem,
-    SurveyResults, SurveySaveBody,
+    Answers, Blocked, MySurveyList, NeedsAck, PublicLoginRequired, RespondentSurvey, RewardPreview, Survey, SurveyListItem,
+    SurveyResponseItem, SurveyResults, SurveySaveBody,
 } from "@/types/survey";
 
 const M = "/surveys/manage";
@@ -16,6 +17,8 @@ export const surveyKeys = {
     list: (status?: string) => ["surveys", "list", status ?? "ALL"] as const,
     one: (id: number) => ["surveys", "one", id] as const,
     results: (id: number) => ["surveys", "results", id] as const,
+    responses: (id: number) => ["surveys", "responses", id] as const,
+    rewards: (id: number) => ["surveys", "rewards", id] as const,
     mine: () => ["surveys", "me"] as const,
     mineOne: (id: number) => ["surveys", "me", id] as const,
     pub: (token: string) => ["surveys", "public", token] as const,
@@ -112,6 +115,83 @@ export function useSurveyResults(id: number | undefined) {
         enabled: !!id,
         queryFn: async () => (await api.get<SurveyResults>(`${M}/${id}/results`)).data,
     });
+}
+
+/** 응답 전부 — 커서를 끝까지 따라간다 (한 설문은 많아야 수백 건) */
+export function useSurveyResponses(id: number | undefined) {
+    return useQuery({
+        queryKey: surveyKeys.responses(id ?? 0),
+        enabled: !!id,
+        queryFn: async () => {
+            const items: SurveyResponseItem[] = [];
+            const names = { members: {} as Record<string, string>, users: {} as Record<string, string> };
+            let cursor: number | null = 0;
+            while (cursor !== null) {
+                const d: { items: SurveyResponseItem[]; next_cursor: number | null; names: typeof names } =
+                    (await api.get(`${M}/${id}/responses`, { params: { cursor, limit: 200 } })).data;
+                items.push(...d.items);
+                Object.assign(names.members, d.names.members);
+                Object.assign(names.users, d.names.users);
+                cursor = d.next_cursor;
+            }
+            return { items, names };
+        },
+    });
+}
+
+export function useDeleteResponse(id: number) {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: async (rid: string) => { await api.delete(`${M}/${id}/responses/${rid}`); },
+        onSuccess: () => {
+            qc.invalidateQueries({ queryKey: surveyKeys.responses(id) });
+            qc.invalidateQueries({ queryKey: surveyKeys.results(id) });
+            qc.invalidateQueries({ queryKey: surveyKeys.rewards(id) });
+        },
+        onError: (e) => toast.error(apiErrorMessage(e)),
+    });
+}
+
+export async function downloadSurveyExcel(id: number, title: string) {
+    const res = await api.get(`${M}/${id}/export.xlsx`, { responseType: "blob" });
+    const url = URL.createObjectURL(res.data as Blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${(title || "설문").replace(/[\\/:*?"<>|]/g, "_")}_응답.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+}
+
+export function useRewardPreview(id: number | undefined, enabled = true) {
+    return useQuery({
+        queryKey: surveyKeys.rewards(id ?? 0),
+        enabled: !!id && enabled,
+        queryFn: async () => (await api.get<RewardPreview>(`${M}/${id}/rewards/preview`)).data,
+    });
+}
+
+function useRewardMutation<T>(id: number, fn: (v: T) => Promise<unknown>) {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: fn,
+        onSuccess: () => {
+            qc.invalidateQueries({ queryKey: surveyKeys.rewards(id) });
+            qc.invalidateQueries({ queryKey: ledgerKeys.all });
+            qc.invalidateQueries({ queryKey: ["members"] });
+        },
+        onError: (e) => toast.error(apiErrorMessage(e)),
+    });
+}
+
+export function useGiveRewards(id: number) {
+    return useRewardMutation(id, async (items: { question_id: string; member_ids: number[]; score: number; reason: string }[]) =>
+        (await api.post(`${M}/${id}/rewards`, { items })).data);
+}
+
+export function useCancelReward(id: number) {
+    return useRewardMutation(id, async (rewardId: number) => (await api.delete(`${M}/${id}/rewards/${rewardId}`)).data);
 }
 
 // ── 기수원·운영진(응답자) ─────────────────────────────────────────────────

@@ -276,6 +276,34 @@ export interface SurveyResults {
     nonrespondents: { kind: "MEMBER" | "USER"; id: number; name: string }[];
 }
 
+/** GET /surveys/manage/{id}/responses 한 줄 — 익명이면 이름·종류·시각·수정 여부가 아예 없다 */
+export interface SurveyResponseItem {
+    id: string;
+    label: string;              // "응답 N"
+    answers: Answers;
+    submitted_date: string;     // YYYY-MM-DD
+    kind?: "MEMBER" | "USER" | "GUEST";
+    member_id?: number | null;
+    user_id?: number | null;
+    name?: string;
+    submitted_at?: string | null;
+    edited?: boolean;
+}
+
+/** GET /surveys/manage/{id}/rewards/preview */
+export interface RewardRow { member_id: number; votes: number; checked: boolean; tie: boolean; name: string; team_id?: number }
+export interface RewardPreviewItem {
+    question_id: string;
+    title: string;
+    hidden: boolean;
+    default_score: number;
+    default_reason: string;
+    kind: "team" | "top";
+    rows: RewardRow[];
+    given: { reward_id: number; member_ids: number[]; score: number; reason: string; given_at: string } | null;
+}
+export interface RewardPreview { can_give: boolean; items: RewardPreviewItem[] }
+
 // ── ID ───────────────────────────────────────────────────────────────────
 
 const B62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
