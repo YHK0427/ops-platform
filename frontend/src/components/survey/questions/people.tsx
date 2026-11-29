@@ -1,41 +1,182 @@
 /* eslint-disable react-refresh/only-export-components -- 컴포넌트와 헬퍼를 한 파일에 둔다 (HMR 경고일 뿐) */
 import { useMemo, useState } from "react";
-import { Check, X } from "lucide-react";
+import { Check, Minus, Plus, X } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
+import { useMembers } from "@/hooks/useMembers";
+import { useSessions } from "@/hooks/useSessions";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import type { CountMode, PeopleConfig, PeopleSourceKind } from "@/types/survey";
 import {
-    Bars, ErrorText, NumField, NoResult, SelectField, ToggleRow, cfgSetter, inputCls, peopleNames,
+    Bars, ErrorText, NoResult, ToggleRow, cfgSetter, inputCls, peopleNames,
     type AnswerProps, type EditorProps, type ResultProps,
 } from "./common";
 
 export const SOURCE_LABELS: [PeopleSourceKind, string][] = [
-    ["COHORT", "이 기수 전체"],
+    ["COHORT", "기수 전체"],
     ["ATTENDEES", "세션 출석자"],
-    ["SAME_TEAM", "같은 팀원"],
+    ["SAME_TEAM", "같은 팀원 (세션 고르기)"],
     ["STAFF", "운영진"],
-    ["PICK", "직접 고르기"],
+    ["PICK", "직접 고른 사람"],
 ];
 
-/** 사람 명단 설정 편집 — 사람 고르기와 순위 매기기(사람)가 같이 쓴다 */
+const selCls = "h-11 rounded-md border border-input bg-background px-2 text-base font-semibold sm:h-10 sm:text-sm";
+
+/** − N + */
+export function Stepper({ value, onChange, min = 1, max = 99, label }: {
+    value: number; onChange: (n: number) => void; min?: number; max?: number; label: string;
+}) {
+    return (
+        <span className="inline-flex items-center overflow-hidden rounded-md border border-input bg-background">
+            <button type="button" aria-label={`${label} 줄이기`} disabled={value <= min} onClick={() => onChange(value - 1)}
+                className="flex h-11 w-10 items-center justify-center disabled:opacity-30 sm:h-10"><Minus className="h-4 w-4" /></button>
+            <span aria-live="polite" className="w-8 text-center font-bold tabular-nums">{value}</span>
+            <button type="button" aria-label={`${label} 늘리기`} disabled={value >= max} onClick={() => onChange(value + 1)}
+                className="flex h-11 w-10 items-center justify-center disabled:opacity-30 sm:h-10"><Plus className="h-4 w-4" /></button>
+        </span>
+    );
+}
+
+/** 기수원 체크 목록 — 직접 고르기·명단에서 빼기 */
+function MemberChecklist({ checked, onToggle, onAll, label }: {
+    checked: (id: number) => boolean; onToggle: (id: number, on: boolean) => void; onAll?: (on: boolean) => void; label: string;
+}) {
+    const { data: members = [] } = useMembers();
+    const [query, setQuery] = useState("");
+    const shown = members.filter((m) => matchName(m.name, query));
+    return (
+        <div className="rounded-md border border-[var(--color-border)] p-2">
+            <div className="flex items-center gap-2">
+                <Input className={cn(inputCls, "flex-1")} placeholder="이름 검색 (초성도 돼요)" aria-label={`${label} 이름 검색`}
+                    value={query} onChange={(e) => setQuery(e.target.value)} />
+                {onAll && (
+                    <>
+                        <button type="button" className="h-10 px-2 text-sm text-[var(--color-text-secondary)]" onClick={() => onAll(true)}>모두</button>
+                        <button type="button" className="h-10 px-2 text-sm text-[var(--color-text-secondary)]" onClick={() => onAll(false)}>비우기</button>
+                    </>
+                )}
+            </div>
+            <ul className="mt-1 grid max-h-56 grid-cols-2 gap-x-2 overflow-y-auto sm:grid-cols-3" aria-label={label}>
+                {shown.map((m) => (
+                    <li key={m.id}>
+                        <label className="flex min-h-[40px] cursor-pointer items-center gap-2 rounded px-1 text-base hover:bg-[var(--color-hover)] sm:text-sm">
+                            <Checkbox checked={checked(m.id)} onCheckedChange={(c) => onToggle(m.id, c === true)} />
+                            <span className="truncate">{m.name}</span>
+                        </label>
+                    </li>
+                ))}
+                {!shown.length && <li className="col-span-full py-3 text-center text-sm text-[var(--color-text-muted)]">{members.length ? "검색 결과가 없어요" : "기수원이 없어요"}</li>}
+            </ul>
+        </div>
+    );
+}
+
+const md = (d: string) => { const [, m, day] = d.split("-"); return `${Number(m)}/${Number(day)}`; };
+
+/** 사람 명단 설정 편집 — 사람 고르기와 순위 매기기(사람)가 같이 쓴다. "[명단] 중에서 [정확히] [− 2 +]명 고르기" */
 export function PeopleConfigEditor({ cfg, onChange, withCount = true }: {
     cfg: PeopleConfig; onChange: (patch: Partial<PeopleConfig>) => void; withCount?: boolean;
 }) {
+    const { data: sessions = [] } = useSessions();
+    const { data: members = [], isSuccess: membersReady } = useMembers();
+    const [showExclude, setShowExclude] = useState(false);
     const needSession = cfg.source === "ATTENDEES" || cfg.source === "SAME_TEAM";
+    const sessOpts = sessions.filter((s) => cfg.source !== "SAME_TEAM" || s.type === "TEAM")
+        .sort((a, b) => b.date.localeCompare(a.date));
+    const exclude = new Set(cfg.exclude_ids ?? []);
+    const pick = new Set(cfg.pick_ids ?? []);
+    const count = cfg.count ?? 1;
+    const pool = !membersReady ? null : cfg.source === "COHORT" ? members.filter((m) => !exclude.has(m.id)).length
+        : cfg.source === "PICK" ? pick.size : null;
+    const usable = pool === null ? null : Math.max(0, pool - (cfg.exclude_self !== false ? 1 : 0));
+    const short = withCount && usable !== null && cfg.count_mode !== "MAX" && usable < count;
     return (
-        <div className="space-y-1">
-            <SelectField label="명단" value={cfg.source} options={SOURCE_LABELS} onChange={(source) => onChange({ source })} />
+        <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2 text-base sm:text-sm">
+                <select aria-label="누구 중에서" value={cfg.source} className={selCls}
+                    onChange={(e) => {
+                        const source = e.target.value as PeopleSourceKind;
+                        const keepSession = source === "ATTENDEES" || source === "SAME_TEAM";
+                        onChange({ source, session_id: keepSession ? cfg.session_id ?? null : null });
+                    }}>
+                    {SOURCE_LABELS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                </select>
+                <span>중에서</span>
+                {withCount && (
+                    <>
+                        <select aria-label="몇 명 방식" value={cfg.count_mode ?? "EXACT"} className={cn(selCls, "font-normal")}
+                            onChange={(e) => onChange({ count_mode: e.target.value as CountMode })}>
+                            <option value="EXACT">정확히</option><option value="MAX">최대</option><option value="MIN">최소</option>
+                        </select>
+                        <Stepper label="고를 인원" value={count} onChange={(n) => onChange({ count: n })} />
+                        <span>명 고르기</span>
+                    </>
+                )}
+            </div>
             {needSession && (
-                <NumField label="세션 번호" value={cfg.session_id} min={1} onChange={(n) => onChange({ session_id: n })} />
+                <label className="flex flex-wrap items-center gap-2 text-base sm:text-sm">
+                    <span>{cfg.source === "SAME_TEAM" ? "팀을 가져올 세션" : "출석을 볼 세션"}</span>
+                    <select value={cfg.session_id ?? ""} className={cn(selCls, "min-w-0 max-w-full font-normal", !cfg.session_id && "border-amber-400")}
+                        onChange={(e) => onChange({ session_id: e.target.value ? Number(e.target.value) : null })}>
+                        <option value="">세션을 고르세요</option>
+                        {sessOpts.map((s) => <option key={s.id} value={s.id}>{s.title} · {md(s.date)}</option>)}
+                    </select>
+                    {!sessOpts.length && <span className="text-sm text-amber-700">{cfg.source === "SAME_TEAM" ? "팀 세션이 아직 없어요" : "세션이 아직 없어요"}</span>}
+                </label>
             )}
-            {withCount && (
-                <>
-                    <SelectField<CountMode> label="몇 명" value={cfg.count_mode ?? "EXACT"}
-                        options={[["EXACT", "정확히"], ["MAX", "최대"], ["MIN", "최소"]]} onChange={(count_mode) => onChange({ count_mode })} />
-                    <NumField label="인원" value={cfg.count ?? 1} min={1} onChange={(n) => onChange({ count: n ?? 1 })} />
-                </>
+            {cfg.source === "SAME_TEAM" && (
+                <p className="rounded-md bg-violet-50 px-3 py-2 text-sm text-violet-800">
+                    팀별 설문이 돼요. 응답자는 자기 팀원 중에서만 고르고, 결과도 팀마다 따로 나와요.
+                </p>
             )}
-            <ToggleRow label="본인은 고를 수 없게" checked={cfg.exclude_self !== false} onChange={(v) => onChange({ exclude_self: v })} />
+            {cfg.source === "PICK" && (
+                <MemberChecklist label="후보로 넣을 사람" checked={(id) => pick.has(id)}
+                    onToggle={(id, on) => onChange({ pick_ids: on ? [...pick, id] : [...pick].filter((x) => x !== id) })}
+                    onAll={(on) => onChange({ pick_ids: on ? members.map((m) => m.id) : [] })} />
+            )}
+            {(pool !== null || cfg.source === "COHORT") && (
+                <p className="text-sm text-[var(--color-text-secondary)]">
+                    {pool !== null && <>후보 <b className="tabular-nums text-[var(--color-text-primary)]">{pool}</b>명</>}
+                    {cfg.source === "COHORT" && (
+                        <> · <button type="button" className="text-[var(--color-accent)] underline-offset-2 hover:underline" aria-expanded={showExclude}
+                            onClick={() => setShowExclude((v) => !v)}>{showExclude ? "명단 접기" : `명단 보기·빼기${exclude.size ? ` (${exclude.size}명 뺌)` : ""}`}</button></>
+                    )}
+                </p>
+            )}
+            {short && <p role="alert" className="text-sm text-red-600">후보가 고를 인원({count}명)보다 적어요.</p>}
+            {cfg.source === "COHORT" && showExclude && (
+                <MemberChecklist label="후보 명단 (체크를 풀면 빠져요)" checked={(id) => !exclude.has(id)}
+                    onToggle={(id, on) => onChange({ exclude_ids: on ? [...exclude].filter((x) => x !== id) : [...exclude, id] })}
+                    onAll={(on) => onChange({ exclude_ids: on ? [] : members.map((m) => m.id) })} />
+            )}
+            <ToggleRow label="응답자 본인은 후보에서 빼기" checked={cfg.exclude_self !== false} onChange={(v) => onChange({ exclude_self: v })} />
+        </div>
+    );
+}
+
+/** 상점 기본값 — 결과 화면 "상점 주기"가 미리 채운다. 사유를 비우면 질문 문구. */
+export function RewardEditor({ q, onChange, withCount = false }: EditorProps & { withCount?: boolean }) {
+    const rw = q.config.reward ?? {};
+    const set = (p: Partial<NonNullable<typeof q.config.reward>>) =>
+        onChange({ ...q, config: { ...q.config, reward: { score: rw.score ?? 1, reason: rw.reason ?? "", ...rw, ...p } } });
+    return (
+        <div className="rounded-md bg-[var(--color-muted)] px-3 py-2">
+            <p className="text-sm font-medium">상점 기본값 <span className="font-normal text-[var(--color-text-secondary)]">· 마감 뒤 결과 화면에서 상점 줄 때 미리 채워져요</span></p>
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-base sm:text-sm">
+                {withCount && (
+                    <>
+                        <span>상위</span>
+                        <Stepper label="상점 받을 인원" value={rw.count ?? 1} onChange={(n) => set({ count: n })} />
+                        <span>명에게</span>
+                    </>
+                )}
+                <span>+</span>
+                <Input type="number" inputMode="numeric" min={1} aria-label="상점 점수" className="h-10 w-16 text-right"
+                    value={rw.score ?? 1} onChange={(e) => set({ score: Math.max(1, Number(e.target.value) || 1) })} />
+                <span>점 · 사유</span>
+                <Input aria-label="상점 사유" className="h-10 min-w-0 flex-1 basis-40" placeholder={q.title || "질문 문구"}
+                    value={rw.reason ?? ""} onChange={(e) => set({ reason: e.target.value })} />
+            </div>
         </div>
     );
 }
@@ -43,8 +184,13 @@ export function PeopleConfigEditor({ cfg, onChange, withCount = true }: {
 export function Editor({ q, onChange }: EditorProps) {
     const set = cfgSetter(q, onChange);
     // source 가 비어 있는 채로 저장되지 않게 매번 같이 넣는다
-    return <PeopleConfigEditor cfg={{ source: "COHORT", ...q.config } as PeopleConfig}
-        onChange={(p) => set({ source: q.config.source ?? "COHORT", ...p })} />;
+    return (
+        <div className="space-y-3">
+            <PeopleConfigEditor cfg={{ source: "COHORT", ...q.config } as PeopleConfig}
+                onChange={(p) => set({ source: q.config.source ?? "COHORT", ...p })} />
+            {q.config.source !== "STAFF" && <RewardEditor q={q} onChange={onChange} />}
+        </div>
+    );
 }
 
 // ── 이름·초성 검색 ─────────────────────────────────────────────────────────

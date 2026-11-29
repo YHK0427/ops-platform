@@ -11,8 +11,7 @@ export function Editor({ q, onChange }: EditorProps) {
     const set = cfgSetter(q, onChange);
     return (
         <div className="space-y-2">
-            <OptionsEditor q={q} onChange={onChange} />
-            <ToggleRow label="기타 직접 입력 칸 넣기" checked={!!q.config.allow_other} onChange={(v) => set({ allow_other: v })} />
+            <OptionsEditor q={q} onChange={onChange} allowOther />
             <ToggleRow label="선택지 순서 섞어서 보여주기" checked={!!q.config.shuffle} onChange={(v) => set({ shuffle: v })} />
         </div>
     );

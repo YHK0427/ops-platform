@@ -14,7 +14,7 @@ import {
     ErrorText, NoResult, NumField, OptionsEditor, ToggleRow, cfgSetter, peopleNames,
     type AnswerProps, type EditorProps, type ResultProps,
 } from "./common";
-import { PeopleConfigEditor } from "./people";
+import { PeopleConfigEditor, RewardEditor } from "./people";
 
 type Key = string | number;
 
@@ -24,12 +24,13 @@ export function Editor({ q, onChange }: EditorProps) {
     return (
         <div className="space-y-2">
             <ToggleRow label="보기를 사람 명단에서 가져오기" checked={people}
-                onChange={(v) => set({ people_source: v ? { source: "COHORT", exclude_self: true } : null })} />
+                onChange={(v) => set({ people_source: v ? { source: "COHORT", exclude_self: true } : null, reward: v ? q.config.reward : null })} />
             {people
                 ? <PeopleConfigEditor withCount={false} cfg={q.config.people_source as PeopleConfig}
                     onChange={(p) => set({ people_source: { ...(q.config.people_source as PeopleConfig), ...p } })} />
                 : <OptionsEditor q={q} onChange={onChange} noun="보기" />}
             <NumField label="몇 위까지 매기기 (비우면 전부)" value={q.config.top_n} min={1} onChange={(n) => set({ top_n: n })} />
+            {people && (q.config.people_source as PeopleConfig).source !== "STAFF" && <RewardEditor q={q} onChange={onChange} withCount />}
         </div>
     );
 }

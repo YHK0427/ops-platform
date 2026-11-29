@@ -51,6 +51,7 @@ const EvalAudienceForm = lazyPreload(() => import("@/pages/EvalAudienceForm"));
 const LiveFeedbackManagement = lazyPreload(() => import("@/pages/LiveFeedbackManagement"));
 const LiveFeedbackPresent = lazyPreload(() => import("@/pages/LiveFeedbackPresent"));
 const Announcements = lazyPreload(() => import("@/pages/Announcements"));
+const SurveyEditor = lazyPreload(() => import("@/pages/SurveyEditor"));
 const ScoringManagement = lazyPreload(() => import("@/pages/ScoringManagement"));
 const ScoringRoundDetail = lazyPreload(() => import("@/pages/ScoringRoundDetail"));
 
@@ -311,6 +312,8 @@ export default function App() {
                   <Route path="/scoring/:roundId" element={<ScoringRoundDetail />} />
                   <Route path="/announcements" element={<Announcements />} />
                 </Route>
+                {/* 설문 편집 — 목차·편집·미리보기 3단이라 사이드바 없이 전체 화면 (기수 선택 게이트는 그대로) */}
+                <Route path="/surveys/:id/edit" element={<CohortGate><SurveyEditor /></CohortGate>} />
                 {/* Audience eval form — full-screen (no sidebar) */}
                 <Route path="/eval/:roundId/audience" element={<EvalAudienceForm />} />
                 {/* 실시간 피드백 발표용 전체화면 (no sidebar) */}

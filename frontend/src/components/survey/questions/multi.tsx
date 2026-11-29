@@ -2,21 +2,32 @@ import { useId } from "react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import {
-    ErrorText, NumField, OptionsEditor, ToggleRow, cfgSetter, inputCls, liveOptions, rowCls,
+    ErrorText, NumField, OptionsEditor, SelectField, ToggleRow, cfgSetter, inputCls, liveOptions, rowCls,
     type AnswerProps, type EditorProps,
 } from "./common";
 export { Result } from "./single";
 
+type Limit = "none" | "exact" | "range";
+
 export function Editor({ q, onChange }: EditorProps) {
     const set = cfgSetter(q, onChange);
+    const c = q.config;
+    const mode: Limit = c.exact != null ? "exact" : c.min != null || c.max != null ? "range" : "none";
     return (
         <div className="space-y-2">
-            <OptionsEditor q={q} onChange={onChange} />
-            <ToggleRow label="기타 직접 입력 칸 넣기" checked={!!q.config.allow_other} onChange={(v) => set({ allow_other: v })} />
-            <ToggleRow label="선택지 순서 섞어서 보여주기" checked={!!q.config.shuffle} onChange={(v) => set({ shuffle: v })} />
-            <NumField label="정확히 몇 개" value={q.config.exact} min={1} onChange={(n) => set({ exact: n })} />
-            <NumField label="최소 몇 개" value={q.config.min} min={1} onChange={(n) => set({ min: n })} />
-            <NumField label="최대 몇 개" value={q.config.max} min={1} onChange={(n) => set({ max: n })} />
+            <OptionsEditor q={q} onChange={onChange} allowOther />
+            <ToggleRow label="선택지 순서 섞어서 보여주기" checked={!!c.shuffle} onChange={(v) => set({ shuffle: v })} />
+            <SelectField<Limit> label="고르는 개수" value={mode}
+                options={[["none", "제한 없음"], ["exact", "정확히 몇 개"], ["range", "최소·최대"]]}
+                onChange={(m) => set(m === "exact" ? { exact: c.exact ?? 2, min: null, max: null }
+                    : m === "range" ? { exact: null, min: c.min ?? 1, max: c.max ?? null } : { exact: null, min: null, max: null })} />
+            {mode === "exact" && <NumField label="정확히" value={c.exact} min={1} onChange={(n) => set({ exact: n })} />}
+            {mode === "range" && (
+                <>
+                    <NumField label="최소" value={c.min} min={1} placeholder="없음" onChange={(n) => set({ min: n })} />
+                    <NumField label="최대" value={c.max} min={1} placeholder="없음" onChange={(n) => set({ max: n })} />
+                </>
+            )}
         </div>
     );
 }

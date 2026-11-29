@@ -1,0 +1,221 @@
+/* eslint-disable react-refresh/only-export-components, react-hooks/refs -- 헬퍼를 한 파일에 둔다 · dnd-kit useSortable 의 ref 콜백을 린트가 렌더 중 접근으로 오탐 */
+import { useState } from "react";
+import { useSortable } from "@dnd-kit/sortable";
+import { ArrowDown, ArrowUp, Copy, MoreHorizontal, Plus, Trash2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { cn } from "@/lib/utils";
+import type { SurveyPage, SurveyQuestion, SurveySchema } from "@/types/survey";
+import { BRANCH_TYPES, QuestionCard, type QuestionCardProps } from "./QuestionCard";
+import type { EditorAction } from "./useEditorState";
+
+export const pageKey = (id: string) => `page:${id}`;
+export const pageLabel = (p: SurveyPage, i: number) => `페이지 ${i + 1}${p.title?.trim() ? ` · ${p.title.trim()}` : ""}`;
+
+/** 페이지 i 의 질문 중 답에 따라 이동이 하나라도 정해졌나 */
+export const pageBranches = (p: SurveyPage) =>
+    p.questions.some((q) => !q.hidden && BRANCH_TYPES.includes(q.type) && q.config.options?.some((o) => o.goto && !o.deleted));
+
+/** goto 가 비었을 때(=페이지 끝 설정) 가는 곳 */
+export function pageDefaultDest(s: SurveySchema, i: number): string {
+    const nx = s.pages[i].next ?? { type: "next" };
+    if (nx.type === "submit") return "바로 제출";
+    if (nx.type === "page") {
+        const j = s.pages.findIndex((p) => p.id === nx.page_id);
+        return j >= 0 ? pageLabel(s.pages[j], j) : "다음 페이지";
+    }
+    return i === s.pages.length - 1 ? "제출" : "다음 페이지";
+}
+
+/** 편집 화면 전체가 페이지 묶음에 내려주는 것 */
+export interface EditorUI {
+    mobile: boolean;
+    schema: SurveySchema;
+    dispatch: (a: EditorAction) => void;
+    activeId: string | null;
+    setActive: (id: string | null) => void;
+    focusId: string | null;
+    clearFocus: () => void;
+    focusPageId: string | null;
+    clearPageFocus: () => void;
+    /** pageId 의 afterQid 뒤(없으면 맨 앞)에 새 질문 */
+    addQuestion: (pageId: string, afterQid: string | null) => void;
+    removeQuestion: (q: SurveyQuestion) => void;
+    removePage: (pageId: string, mode: "merge" | "delete") => void;
+    branchForced: Set<string>;
+    setBranch: (q: SurveyQuestion, on: boolean) => void;
+    dropHint: { id: string; where: "before" | "after" } | null;
+    draggingId: string | null;
+    /** 질문 번호 (전체 기준) */
+    numberOf: Map<string, number>;
+}
+
+function SortableCard(props: Omit<QuestionCardProps, "handle" | "dragging">) {
+    const s = useSortable({ id: props.q.id });
+    return (
+        <div ref={s.setNodeRef}>
+            <QuestionCard {...props} dragging={s.isDragging}
+                handle={{ ref: s.setActivatorNodeRef, props: { ...s.attributes, ...s.listeners } }} />
+        </div>
+    );
+}
+
+/** 질문 사이 마우스를 올리면 나오는 "+" (컴퓨터) */
+function Inserter({ onAdd }: { onAdd: () => void }) {
+    return (
+        <div className="group relative -my-1.5 flex h-3 items-center justify-center">
+            <button type="button" onClick={onAdd} aria-label="여기에 질문 추가"
+                className="z-[1] flex h-7 w-7 items-center justify-center rounded-full border border-[var(--color-border-highlight)] bg-white text-[var(--color-text-secondary)] opacity-0 shadow-sm transition-opacity hover:text-[var(--color-accent)] focus-visible:opacity-100 group-hover:opacity-100">
+                <Plus className="h-4 w-4" />
+            </button>
+            <span aria-hidden className="absolute inset-x-6 top-1/2 h-px bg-[var(--color-accent)] opacity-0 group-hover:opacity-40" />
+        </div>
+    );
+}
+
+function PageHead({ page, i, ui }: { page: SurveyPage; i: number; ui: EditorUI }) {
+    const n = ui.schema.pages.length;
+    const [menu, setMenu] = useState(false);
+    const [ask, setAsk] = useState(false);
+    const s = useSortable({ id: pageKey(page.id), disabled: { draggable: true, droppable: false } });
+    const hint = ui.dropHint?.id === pageKey(page.id);
+    const item = "flex min-h-[44px] w-full items-center gap-2 rounded-md px-3 text-left text-sm hover:bg-[var(--color-hover)] disabled:opacity-40";
+    const del = () => {
+        setMenu(false);
+        if (page.questions.length) setAsk(true);
+        else ui.removePage(page.id, "delete");
+    };
+    return (
+        <div ref={s.setNodeRef} id={`page-${page.id}`} className={cn("relative mt-2 space-y-1", hint && "rounded-lg ring-2 ring-[var(--color-accent)] ring-offset-4")}>
+            <div className="flex items-center gap-2">
+                <span className="shrink-0 rounded-lg bg-violet-700 px-2.5 py-1 text-[13px] font-bold text-white tabular-nums">페이지 {i + 1} / {n}</span>
+                <input aria-label={`페이지 ${i + 1} 제목`} placeholder="페이지 제목 (안 써도 돼요)" value={page.title ?? ""}
+                    autoFocus={ui.focusPageId === page.id} onFocus={() => ui.focusPageId === page.id && ui.clearPageFocus()}
+                    onChange={(e) => ui.dispatch({ type: "updatePage", pageId: page.id, patch: { title: e.target.value } })}
+                    className="h-10 min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-2 text-base font-bold outline-none hover:border-[var(--color-border)] focus:border-[var(--color-border-highlight)] focus:bg-white" />
+                <Popover open={menu} onOpenChange={setMenu}>
+                    <PopoverTrigger asChild>
+                        <button type="button" aria-label={`페이지 ${i + 1} 메뉴 — 복제, 순서, 삭제`}
+                            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md hover:bg-[var(--color-hover)]">
+                            <MoreHorizontal className="h-5 w-5" />
+                        </button>
+                    </PopoverTrigger>
+                    <PopoverContent align="end" className="w-52 p-1" role="menu">
+                        <button type="button" role="menuitem" className={item} onClick={() => { ui.dispatch({ type: "duplicatePage", pageId: page.id }); setMenu(false); }}>
+                            <Copy className="h-4 w-4" />페이지 복제
+                        </button>
+                        <button type="button" role="menuitem" className={item} disabled={i === 0}
+                            onClick={() => { ui.dispatch({ type: "movePage", pageId: page.id, dir: -1 }); setMenu(false); }}>
+                            <ArrowUp className="h-4 w-4" />앞으로 옮기기
+                        </button>
+                        <button type="button" role="menuitem" className={item} disabled={i === n - 1}
+                            onClick={() => { ui.dispatch({ type: "movePage", pageId: page.id, dir: 1 }); setMenu(false); }}>
+                            <ArrowDown className="h-4 w-4" />뒤로 옮기기
+                        </button>
+                        <button type="button" role="menuitem" className={cn(item, "text-rose-600")} onClick={del}>
+                            <Trash2 className="h-4 w-4" />페이지 삭제
+                        </button>
+                    </PopoverContent>
+                </Popover>
+            </div>
+            {(!ui.mobile || page.description) && (
+                <input aria-label={`페이지 ${i + 1} 설명`} placeholder="페이지 설명 (안 써도 돼요)" value={page.description ?? ""}
+                    onChange={(e) => ui.dispatch({ type: "updatePage", pageId: page.id, patch: { description: e.target.value } })}
+                    className="h-9 w-full rounded-md border border-transparent bg-transparent px-2 text-base text-[var(--color-text-secondary)] outline-none hover:border-[var(--color-border)] focus:border-[var(--color-border-highlight)] focus:bg-white sm:text-sm" />
+            )}
+            <Dialog open={ask} onOpenChange={setAsk}>
+                <DialogContent className="max-w-sm">
+                    <DialogHeader>
+                        <DialogTitle>페이지 {i + 1} 삭제</DialogTitle>
+                        <DialogDescription>
+                            이 페이지에 질문이 {page.questions.length}개 있어요. 질문을 {i > 0 ? "앞" : "다음"} 페이지로 옮길까요, 같이 지울까요?
+                        </DialogDescription>
+                    </DialogHeader>
+                    <DialogFooter className="flex-col gap-2 sm:flex-col sm:space-x-0">
+                        <Button className="h-11" onClick={() => { setAsk(false); ui.removePage(page.id, "merge"); }}>
+                            질문은 {i > 0 ? "앞" : "다음"} 페이지로 옮기기
+                        </Button>
+                        <Button variant="destructive" className="h-11" onClick={() => { setAsk(false); ui.removePage(page.id, "delete"); }}>
+                            질문도 같이 지우기
+                        </Button>
+                        <Button variant="ghost" className="h-11" onClick={() => setAsk(false)}>취소</Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+        </div>
+    );
+}
+
+/** 페이지 사이 — "페이지 n이 끝나면 [답에 따라 / 다음 페이지 / 페이지 k / 바로 제출]" */
+function PageEnd({ page, i, ui }: { page: SurveyPage; i: number; ui: EditorUI }) {
+    const pages = ui.schema.pages;
+    const branchQ = page.questions.find((q) => !q.hidden && BRANCH_TYPES.includes(q.type));
+    const branching = pageBranches(page) || page.questions.some((q) => ui.branchForced.has(q.id));
+    const nx = page.next ?? { type: "next" };
+    const value = branching ? "branch" : nx.type === "page" ? `page:${nx.page_id}` : nx.type;
+    const later = pages.slice(i + 2); // 바로 다음은 "다음 페이지"와 같다
+    const pageBack = nx.type === "page" && pages.findIndex((p) => p.id === nx.page_id) <= i;
+    function change(v: string) {
+        if (v === "branch") {
+            if (branchQ) { ui.setBranch(branchQ, true); ui.setActive(branchQ.id); }
+            return;
+        }
+        // 답에 따라 → 다른 규칙: 이 페이지 선택지 이동을 지운다 (Ctrl+Z 로 되돌리기)
+        for (const q of page.questions) if (branching && (ui.branchForced.has(q.id) || q.config.options?.some((o) => o.goto))) ui.setBranch(q, false);
+        ui.dispatch({ type: "updatePage", pageId: page.id, patch: { next: v.startsWith("page:") ? { type: "page", page_id: v.slice(5) } : { type: v as "next" | "submit" } } });
+    }
+    return (
+        <div className="flex items-center gap-2 px-1 py-1 text-[13px] text-[var(--color-text-secondary)]">
+            <span aria-hidden className="h-px flex-1 bg-[var(--color-border-highlight)]" />
+            <label className="flex min-w-0 flex-wrap items-center justify-center gap-2">
+                <span className="shrink-0">페이지 {i + 1}이 끝나면</span>
+                <select value={value} onChange={(e) => change(e.target.value)}
+                    className={cn("h-9 min-w-0 max-w-[230px] rounded-lg border border-violet-200 bg-violet-50 px-2 text-[13px] font-medium text-violet-800", pageBack && "border-red-400")}>
+                    <option value="branch" disabled={!branchQ}>답에 따라 (질문에서 정함){branchQ ? "" : " — 하나 고르기 질문 필요"}</option>
+                    <option value="next">다음 페이지</option>
+                    {later.map((p, k) => <option key={p.id} value={pageKey(p.id)}>{pageLabel(p, i + 2 + k)}(으)로</option>)}
+                    {pageBack && <option value={value}>앞쪽 페이지 (고쳐주세요)</option>}
+                    <option value="submit">바로 제출</option>
+                </select>
+            </label>
+            <span aria-hidden className="h-px flex-1 bg-[var(--color-border-highlight)]" />
+        </div>
+    );
+}
+
+export function PageBlock({ page, i, ui }: { page: SurveyPage; i: number; ui: EditorUI }) {
+    const s = ui.schema;
+    const multi = s.pages.length > 1;
+    const labels = s.pages.map((p, k) => ({ id: p.id, label: pageLabel(p, k) }));
+    const gotoTargets = labels.slice(i + 1);
+    const defaultDest = pageDefaultDest(s, i);
+    return (
+        <section aria-label={pageLabel(page, i)} className="space-y-3">
+            {multi && <PageHead page={page} i={i} ui={ui} />}
+            {!page.questions.length && multi && (
+                <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-[var(--color-border-highlight)] px-4 py-6 text-sm text-[var(--color-text-secondary)]">
+                    이 페이지에 질문이 없어요
+                    <Button variant="outline" className="h-10" onClick={() => ui.addQuestion(page.id, null)}>
+                        <Plus className="mr-1 h-4 w-4" />질문 추가
+                    </Button>
+                </div>
+            )}
+            {page.questions.map((q, k) => (
+                <div key={q.id} className="space-y-3">
+                    {!ui.mobile && k > 0 && <Inserter onAdd={() => ui.addQuestion(page.id, page.questions[k - 1].id)} />}
+                    <SortableCard q={q} no={ui.numberOf.get(q.id) ?? k + 1} active={ui.activeId === q.id} mobile={ui.mobile}
+                        focusTitle={ui.focusId === q.id} onFocused={ui.clearFocus}
+                        onActivate={() => ui.setActive(q.id)} dispatch={ui.dispatch}
+                        onNextQuestion={() => ui.addQuestion(page.id, q.id)} onRemove={() => ui.removeQuestion(q)}
+                        pageId={page.id} pages={labels} gotoTargets={gotoTargets} defaultGotoLabel={defaultDest}
+                        canBranch={multi && BRANCH_TYPES.includes(q.type)}
+                        branchOn={ui.branchForced.has(q.id) || !!q.config.options?.some((o) => o.goto && !o.deleted)}
+                        onBranchToggle={(on) => ui.setBranch(q, on)}
+                        dropHint={ui.dropHint?.id === q.id ? ui.dropHint.where : null} />
+                </div>
+            ))}
+            {multi && i < s.pages.length - 1 && <PageEnd page={page} i={i} ui={ui} />}
+        </section>
+    );
+}

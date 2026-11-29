@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { SurveyListPanel } from "@/components/survey/SurveyListPanel";
+import { NewSurveyDialog } from "@/components/survey/NewSurveyDialog";
 import api from "@/lib/api";
 import { useMembers } from "@/hooks";
 import RichEditor from "@/components/RichEditor";
@@ -41,6 +44,9 @@ interface Announcement {
 
 type Kind = "notice" | "resource";
 const KIND_LABEL: Record<Kind, string> = { notice: "공지", resource: "자료실" };
+/** 화면 탭 — 설문은 공지 테이블이 아니라 따로 (공지 kind 에는 없다) */
+type Tab = Kind | "survey";
+const TAB_LABEL: Record<Tab, string> = { ...KIND_LABEL, survey: "설문" };
 
 const TARGET_LABEL: Record<Target, string> = {
     all: "기수 전체 (기수원+운영진)",
@@ -111,20 +117,26 @@ function formatDate(iso: string) {
 export default function Announcements() {
     const [items, setItems] = useState<Announcement[]>([]);
     const [loading, setLoading] = useState(true);
-    const [kind, setKind] = useState<Kind>("notice");
+    const [params, setParams] = useSearchParams();
+    const tab: Tab = (["resource", "survey"] as const).find((t) => t === params.get("tab")) ?? "notice";
+    const setTab = (t: Tab) => setParams(t === "notice" ? {} : { tab: t }, { replace: true });
+    const kind: Kind = tab === "survey" ? "notice" : tab;
+    const isSurvey = tab === "survey";
+    const [newSurvey, setNewSurvey] = useState(false);
     const [editing, setEditing] = useState<Announcement | "new" | null>(null);
     const [viewing, setViewing] = useState<Announcement | null>(null);
     const [quickPush, setQuickPush] = useState(false);
     const isRes = kind === "resource";
 
     const reload = () => {
+        if (isSurvey) return;
         setLoading(true);
         api.get<Announcement[]>("/notifications/manage/announcements", { params: { kind } })
             .then(({ data }) => setItems(data))
             .catch(() => toast.error(`${KIND_LABEL[kind]} 목록을 불러오지 못했습니다`))
             .finally(() => setLoading(false));
     };
-    useEffect(reload, [kind]);
+    useEffect(reload, [kind, isSurvey]);
 
     const remove = async (id: number) => {
         if (!confirm("이 공지를 삭제할까요?")) return;
@@ -140,8 +152,10 @@ export default function Announcements() {
     return (
         <div className="min-h-full">
             <PageHeader
-                title={isRes ? "자료실" : "공지/알림"}
-                subtitle={isRes
+                title={isSurvey ? "설문" : isRes ? "자료실" : "공지/알림"}
+                subtitle={isSurvey
+                    ? "구글폼 대신 여기서 설문을 만들고 응답을 모읍니다"
+                    : isRes
                     ? "규칙·양식처럼 계속 찾아보는 자료를 올립니다. 내용을 고치면 다시 '안 읽음'이 됩니다"
                     : "기수원에게 공지를 올리고 푸시 알림을 보냅니다"}
                 actions={
@@ -154,10 +168,10 @@ export default function Announcements() {
                             <BellRing className="w-4 h-4" /> 빠른 알림
                         </button>
                         <button
-                            onClick={() => setEditing("new")}
+                            onClick={() => (isSurvey ? setNewSurvey(true) : setEditing("new"))}
                             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-sm font-semibold bg-[var(--color-accent)] text-white hover:opacity-90"
                         >
-                            <Plus className="w-4 h-4" /> {isRes ? "새 자료" : "새 공지"}
+                            <Plus className="w-4 h-4" /> {isSurvey ? "새 설문" : isRes ? "새 자료" : "새 공지"}
                         </button>
                     </>
                 }
@@ -165,16 +179,18 @@ export default function Announcements() {
 
             <div className="p-4 md:p-6">
                 <div className="mb-4 inline-flex rounded-xl border border-gray-200 bg-white p-1">
-                    {(["notice", "resource"] as Kind[]).map((k) => (
-                        <button key={k} onClick={() => setKind(k)}
+                    {(["notice", "resource", "survey"] as Tab[]).map((k) => (
+                        <button key={k} onClick={() => setTab(k)} role="tab" aria-selected={tab === k}
                             className={`px-4 py-1.5 rounded-lg text-sm font-semibold transition ${
-                                kind === k ? "bg-[var(--color-accent)] text-white" : "text-gray-500 hover:text-gray-800"
+                                tab === k ? "bg-[var(--color-accent)] text-white" : "text-gray-500 hover:text-gray-800"
                             }`}>
-                            {KIND_LABEL[k]}
+                            {TAB_LABEL[k]}
                         </button>
                     ))}
                 </div>
-                {loading ? (
+                {isSurvey ? (
+                    <SurveyListPanel onNew={() => setNewSurvey(true)} />
+                ) : loading ? (
                     <div className="py-20 text-center text-sm text-gray-400">불러오는 중…</div>
                 ) : items.length === 0 ? (
                     <div className="py-20 text-center text-sm text-gray-400">
@@ -251,6 +267,7 @@ export default function Announcements() {
                 />
             )}
             {quickPush && <QuickPushModal onClose={() => setQuickPush(false)} />}
+            <NewSurveyDialog open={newSurvey} onOpenChange={setNewSurvey} />
         </div>
     );
 }

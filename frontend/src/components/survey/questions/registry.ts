@@ -44,7 +44,7 @@ const single = ui(single_), multi = ui(multi_), dropdown = ui(dropdown_), people
     grid = ui(grid_), file = ui(file_), info = ui(info_), name = ui(name_);
 
 const opts = (n: number) => ({
-    options: Array.from({ length: n }, (_, i) => ({ id: newId("o"), label: `선택지 ${i + 1}`, goto: null, deleted: false })),
+    options: Array.from({ length: n }, () => ({ id: newId("o"), label: "", goto: null, deleted: false })),
 });
 
 export const registry: Record<QuestionType, QuestionKind> = {

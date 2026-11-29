@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components -- 컴포넌트와 헬퍼를 한 파일에 둔다 (HMR 경고일 뿐) */
-import { createContext, useId, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useRef, type ReactNode } from "react";
 import { Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -115,33 +115,134 @@ export function SelectField<T extends string>({ label, value, options, onChange 
     );
 }
 
-/** 선택지 목록 편집 — 줄마다 글 칸 + 지우기, 아래 "선택지 추가". 여러 줄 붙여넣으면 줄마다 선택지가 된다. */
-export function OptionsEditor({ q, onChange, noun = "선택지" }: EditorProps & { noun?: string }) {
-    const opts = q.config.options ?? [];
-    const set = (options: SurveyOption[]) => onChange({ ...q, config: { ...q.config, options } });
-    const add = (label = "") => set([...opts, { id: newId("o"), label, goto: null, deleted: false }]);
+/** 편집기 카드가 종류별 Editor 에 내려주는 것 — 분기 대상, 키보드 흐름 */
+export interface QuestionEditorCtx {
+    /** 답에 따라 이동 켜짐 (하나 고르기·목록에서 고르기, 페이지 2개 이상) */
+    branching?: boolean;
+    /** 이 질문 페이지보다 뒤 페이지들 */
+    gotoTargets?: { id: string; label: string }[];
+    /** goto 가 비었을 때 가는 곳 (페이지 끝 설정) */
+    defaultGotoLabel?: string;
+    /** 빈 선택지에서 Enter → 다음 질문 */
+    onOptionsDone?: () => void;
+}
+export const QuestionEditorContext = createContext<QuestionEditorCtx>({});
+
+/** 여러 줄 붙여넣기 → 줄마다 하나 */
+export const pastedLines = (text: string) => text.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+
+const newOption = (label = ""): SurveyOption => ({ id: newId("o"), label, goto: null, deleted: false });
+
+/**
+ * 선택지 목록 편집. Enter → 다음 선택지(없으면 새로), 빈 선택지에서 Enter → 다음 질문, 빈 칸 Backspace → 지우고 위로.
+ * 여러 줄 붙여넣으면 줄마다 선택지가 된다. 지운 선택지(deleted, 응답이 있어 남겨 둔 것)는 보이지 않는다.
+ */
+export function OptionsEditor({ q, onChange, noun = "선택지", allowOther = false }: EditorProps & { noun?: string; allowOther?: boolean }) {
+    const ctx = useContext(QuestionEditorContext);
+    const all = q.config.options ?? [];
+    const opts = all.filter((o) => !o.deleted);
+    const refs = useRef(new Map<string, HTMLInputElement>());
+    // 다음 렌더 뒤 커서를 옮길 선택지 (새로 만든 칸은 그려진 뒤에야 있다)
+    const focusNext = useRef<string | null>(null);
+    useEffect(() => {
+        if (!focusNext.current) return;
+        refs.current.get(focusNext.current)?.focus();
+        focusNext.current = null;
+    });
+    const setFocusId = (id: string | null) => { focusNext.current = id; };
+    const set = (options: SurveyOption[]) =>
+        onChange({ ...q, config: { ...q.config, options: [...options, ...all.filter((o) => o.deleted)] } });
+    const add = () => { const o = newOption(); set([...opts, o]); setFocusId(o.id); };
+    const remove = (id: string) => set(opts.filter((x) => x.id !== id));
+    const marker = q.type === "single" ? "radio" : q.type === "multi" ? "check" : "num";
+    const name = (o: SurveyOption, i: number) => o.label || `${noun} ${i + 1}`;
+
+    function onKeyDown(e: React.KeyboardEvent<HTMLInputElement>, i: number) {
+        if (e.nativeEvent.isComposing) return; // 한글 조합 중 Enter 는 글자 확정
+        const o = opts[i];
+        if (e.key === "Enter") {
+            e.preventDefault();
+            if (!o.label.trim()) {
+                if (opts.length > 1) remove(o.id);
+                ctx.onOptionsDone?.();
+            } else if (i < opts.length - 1) {
+                setFocusId(opts[i + 1].id);
+            } else add();
+        } else if (e.key === "Backspace" && !o.label && opts.length > 1) {
+            e.preventDefault();
+            remove(o.id);
+            setFocusId(opts[i - 1]?.id ?? opts[1]?.id ?? null);
+        }
+    }
+
     return (
-        <div className="space-y-2">
+        <div className="space-y-1">
             {opts.map((o, i) => (
-                <div key={o.id} className="flex items-center gap-2">
-                    <Input className={inputCls} value={o.label} placeholder={`${noun} ${i + 1}`}
+                <div key={o.id} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span aria-hidden className={cn(
+                        "flex h-5 w-5 shrink-0 items-center justify-center text-xs text-[var(--color-text-muted)]",
+                        marker === "radio" && "rounded-full border-2 border-[var(--color-border-highlight)]",
+                        marker === "check" && "rounded border-2 border-[var(--color-border-highlight)]")}>
+                        {marker === "num" ? i + 1 : null}
+                    </span>
+                    <Input ref={(el) => { if (el) refs.current.set(o.id, el); else refs.current.delete(o.id); }}
+                        data-option-input
+                        className={cn(inputCls, "min-w-0 flex-1 basis-40 border-transparent bg-transparent px-2 shadow-none hover:border-[var(--color-border)] focus-visible:border-[var(--color-border)]")}
+                        value={o.label} placeholder={`${noun} ${i + 1}`} aria-label={`${noun} ${i + 1}`}
                         onChange={(e) => set(opts.map((x) => (x.id === o.id ? { ...x, label: e.target.value } : x)))}
+                        onKeyDown={(e) => onKeyDown(e, i)}
                         onPaste={(e) => {
-                            const lines = e.clipboardData.getData("text").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+                            const lines = pastedLines(e.clipboardData.getData("text"));
                             if (lines.length < 2) return;
                             e.preventDefault();
-                            set([...opts.slice(0, i), ...lines.map((label) => ({ id: newId("o"), label, goto: null, deleted: false })),
-                                ...opts.slice(i + 1)]);
+                            const added = lines.map((label) => newOption(label));
+                            // 빈 칸이면 그 자리를, 글이 있으면 그 뒤에
+                            set(o.label.trim() ? [...opts.slice(0, i + 1), ...added, ...opts.slice(i + 1)]
+                                : [...opts.slice(0, i), ...added, ...opts.slice(i + 1)]);
+                            setFocusId(added[added.length - 1].id);
                         }} />
-                    <Button type="button" variant="ghost" size="icon" className="h-11 w-11 shrink-0" aria-label={`${noun} 지우기`}
-                        onClick={() => set(opts.filter((x) => x.id !== o.id))}>
+                    {ctx.branching && (
+                        <select aria-label={`${name(o, i)} 고르면 갈 곳`} value={o.goto ?? ""}
+                            onChange={(e) => set(opts.map((x) => (x.id === o.id ? { ...x, goto: e.target.value || null } : x)))}
+                            className="h-9 max-w-[210px] shrink-0 rounded-md border border-violet-200 bg-violet-50 px-2 text-xs text-violet-800">
+                            <option value="">→ {ctx.defaultGotoLabel ?? "다음 페이지"}</option>
+                            {ctx.gotoTargets?.map((t) => <option key={t.id} value={t.id}>→ {t.label}</option>)}
+                            <option value="submit">→ 바로 제출</option>
+                            {o.goto && o.goto !== "submit" && !ctx.gotoTargets?.some((t) => t.id === o.goto) && (
+                                <option value={o.goto}>→ 앞쪽 페이지 (뒤 페이지로 바꿔주세요)</option>
+                            )}
+                        </select>
+                    )}
+                    <Button type="button" variant="ghost" size="icon" className="h-10 w-10 shrink-0 text-[var(--color-text-muted)]"
+                        aria-label={`${name(o, i)} 지우기`} onClick={() => remove(o.id)}>
                         <X className="h-4 w-4" />
                     </Button>
                 </div>
             ))}
-            <Button type="button" variant="ghost" className="h-11" onClick={() => add()}>
-                <Plus className="mr-1 h-4 w-4" />{noun} 추가
-            </Button>
+            {allowOther && q.config.allow_other && (
+                <div className="flex items-center gap-2">
+                    <span aria-hidden className={cn("h-5 w-5 shrink-0 border-2 border-[var(--color-border-highlight)]", marker === "radio" ? "rounded-full" : "rounded")} />
+                    <span className="flex-1 px-2 text-base text-[var(--color-text-secondary)] sm:text-sm">기타 (응답자가 직접 입력)</span>
+                    <Button type="button" variant="ghost" size="icon" className="h-10 w-10 shrink-0 text-[var(--color-text-muted)]" aria-label="기타 빼기"
+                        onClick={() => onChange({ ...q, config: { ...q.config, allow_other: false } })}>
+                        <X className="h-4 w-4" />
+                    </Button>
+                </div>
+            )}
+            <div className="flex flex-wrap items-center gap-x-1 text-sm">
+                <Button type="button" variant="ghost" className="h-10 px-2 text-[var(--color-text-secondary)]" onClick={add}>
+                    <Plus className="mr-1 h-4 w-4" />{noun} 추가
+                </Button>
+                {allowOther && !q.config.allow_other && (
+                    <>
+                        <span className="text-[var(--color-text-muted)]">또는</span>
+                        <Button type="button" variant="ghost" className="h-10 px-2 text-[var(--color-accent)]"
+                            onClick={() => onChange({ ...q, config: { ...q.config, allow_other: true } })}>
+                            &apos;기타 (직접 입력)&apos; 추가
+                        </Button>
+                    </>
+                )}
+            </div>
         </div>
     );
 }
