@@ -2,7 +2,7 @@
 from collections import Counter
 
 from app.services.survey_answers import rank_scores
-from app.services.survey_schema import iter_questions
+from app.services.survey_schema import iter_questions, walk_path
 
 
 def _people_cfg(q):
@@ -97,8 +97,15 @@ def _one(q, responses):
 
 
 def aggregate(schema: dict, responses: list[dict], anonymity: str) -> dict:
-    """질문별 집계. 숨김 질문·지운 선택지도 포함(hidden/deleted 표시). 응답자 정보는 어떤 단계에서도 담지 않는다."""
-    return {q["id"]: _one(q, responses) for _, q in iter_questions(schema or {}) if q.get("type") != "info"}
+    """질문별 집계. 숨김 질문·지운 선택지도 포함(hidden/deleted 표시). 응답자 정보는 어떤 단계에서도 담지 않는다.
+    seen = 그 질문이 있는 페이지를 지난 응답 수 (건너뜀 = seen - n, 분기로 못 본 사람은 빼고)."""
+    paths = [set(walk_path(schema or {}, r.get("answers") or {})) for r in responses]
+    out = {}
+    for page, q in iter_questions(schema or {}):
+        if q.get("type") == "info":
+            continue
+        out[q["id"]] = _one(q, responses) | {"seen": sum(page["id"] in p for p in paths)}
+    return out
 
 
 # ── 상점 미리보기 ─────────────────────────────────────────────────────────────

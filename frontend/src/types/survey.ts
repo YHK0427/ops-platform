@@ -267,6 +267,8 @@ export interface QuestionResult {
     title: string;
     hidden: boolean;
     n: number;
+    /** 그 질문이 있는 페이지를 지난 응답 수 — 건너뜀 = seen - n */
+    seen?: number;
     // single dropdown multi
     options?: { id: string; label: string; count: number; deleted: boolean }[];
     counts?: Record<string, number>;   // 선택지 id / 사람 id / 날짜·시간 → 수

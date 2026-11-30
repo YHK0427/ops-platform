@@ -94,3 +94,20 @@ def test_safe_cell_neutralizes_formulas():
     for v in ("=1+1", "+1", "-1", "@SUM(A1)", "\t=x", "\r=x"):
         assert safe_cell(v).startswith("'")
     assert safe_cell("hello") == "hello" and safe_cell(3) == 3 and safe_cell("") == ""
+
+
+def test_seen_counts_only_responses_that_reached_the_page():
+    """건너뜀 = seen - n. 분기로 그 페이지에 안 간 응답은 seen 에 안 들어간다."""
+    schema = {"pages": [
+        {"id": "p_1aa", "next": {"type": "next"}, "questions": [
+            {"id": "q_go", "type": "single", "config": {"options": [{"id": "o_a", "goto": "p_2aa"}, {"id": "o_b", "goto": "submit"}]}},
+            {"id": "q_opt", "type": "short", "config": {}}]},
+        {"id": "p_2aa", "next": {"type": "next"}, "questions": [{"id": "q_x", "type": "short", "config": {}}]},
+    ]}
+    rs = [{"answers": {"q_go": {"option": "o_a"}, "q_x": {"text": "hi"}}},
+          {"answers": {"q_go": {"option": "o_a"}}},
+          {"answers": {"q_go": {"option": "o_b"}, "q_opt": {"text": "x"}}}]
+    out = aggregate(schema, rs, "NAMED")
+    assert (out["q_go"]["seen"], out["q_go"]["n"]) == (3, 3)
+    assert (out["q_opt"]["seen"], out["q_opt"]["n"]) == (3, 1)
+    assert (out["q_x"]["seen"], out["q_x"]["n"]) == (2, 1)
