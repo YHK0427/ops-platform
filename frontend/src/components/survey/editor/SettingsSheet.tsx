@@ -171,14 +171,14 @@ export function SettingsSheet({ open, onOpenChange, mobile, settings: s, schema,
                         )}
                     </div>
                     {closeWarn && <p role="alert" className="-mt-1 text-sm font-medium text-red-600">{closeWarn}</p>}
-                    <label className="flex flex-wrap items-center gap-2 text-sm">
+                    <label className="flex min-h-[44px] flex-wrap items-center gap-2 text-sm">
                         <input type="checkbox" className={check} checked={s.max_responses != null}
                             onChange={(e) => onChange({ max_responses: e.target.checked ? 30 : null })} />
                         선착순
                         <Num label="최대 응답 수" value={s.max_responses ?? 30} disabled={s.max_responses == null} onChange={(n) => onChange({ max_responses: n })} />
                         명 차면 마감
                     </label>
-                    <label className={cn("flex flex-wrap items-center gap-2 text-sm", !s.closes_at && "opacity-50")}>
+                    <label className={cn("flex min-h-[44px] flex-wrap items-center gap-2 text-sm", !s.closes_at && "opacity-50")}>
                         <input type="checkbox" className={check} disabled={!s.closes_at} checked={!!s.closes_at && s.remind_hours != null}
                             onChange={(e) => onChange({ remind_hours: e.target.checked ? 3 : null })} />
                         마감
@@ -189,21 +189,21 @@ export function SettingsSheet({ open, onOpenChange, mobile, settings: s, schema,
                 </Group>
 
                 <Group title="응답하는 사람에게">
-                    <label className={cn("flex items-center gap-2 text-sm", strict && "opacity-50")}>
+                    <label className={cn("flex min-h-[44px] items-center gap-2 text-sm", strict && "opacity-50")}>
                         <input type="checkbox" className={check} disabled={strict} checked={!strict && s.allow_edit} onChange={(e) => onChange({ allow_edit: e.target.checked })} />
                         마감 전까지 응답 고칠 수 있게
                         {strict && <span className="text-xs text-[var(--color-text-secondary)]">(완전 익명은 못 고쳐요)</span>}
                     </label>
-                    <label className="flex flex-wrap items-center gap-x-2 text-sm">
+                    <label className="flex min-h-[44px] flex-wrap items-center gap-x-2 text-sm">
                         <input type="checkbox" className={check} checked={s.one_per_person} onChange={(e) => onChange({ one_per_person: e.target.checked })} />
                         한 사람 한 번만 <span className="text-xs text-[var(--color-text-secondary)]">(계정 없는 사람은 이 기기 기준)</span>
                     </label>
-                    <label className="flex items-center gap-2 text-sm">
+                    <label className="flex min-h-[44px] items-center gap-2 text-sm">
                         <input type="checkbox" className={check} checked={s.shuffle_questions} onChange={(e) => onChange({ shuffle_questions: e.target.checked })} />
                         질문 순서 섞기 <span className="text-xs text-[var(--color-text-secondary)]">(페이지 안에서)</span>
                     </label>
                     {schema.pages.length > 1 && (
-                        <label className="flex items-center gap-2 text-sm">
+                        <label className="flex min-h-[44px] items-center gap-2 text-sm">
                             <input type="checkbox" className={check} checked={s.show_progress} onChange={(e) => onChange({ show_progress: e.target.checked })} />
                             진행률 막대 보이기
                         </label>

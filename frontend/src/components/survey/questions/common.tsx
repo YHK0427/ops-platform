@@ -56,7 +56,7 @@ export const liveOptions = (q: SurveyQuestion): SurveyOption[] => (q.config.opti
 
 /** 손가락으로 누르는 한 줄 (높이 44px 이상) */
 export const rowCls =
-    "flex min-h-[44px] w-full cursor-pointer items-center gap-3 rounded-md border border-[var(--color-border)] px-3 py-2 text-left text-base sm:text-sm has-[[data-state=checked]]:border-[var(--color-accent)] has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50";
+    "flex min-h-[44px] w-full min-w-0 cursor-pointer items-center gap-3 rounded-md border border-[var(--color-border)] px-3 py-2 text-left text-base sm:text-sm has-[[data-state=checked]]:border-[var(--color-accent)] has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50";
 
 export const inputCls = "h-11 text-base sm:text-sm";
 

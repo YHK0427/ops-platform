@@ -535,12 +535,12 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
                         <div role="tablist" aria-label="보기" className="flex shrink-0 whitespace-nowrap rounded-lg bg-[var(--color-muted)] p-1">
                             {(["edit", "preview"] as const).map((t) => (
                                 <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => { setTab(t); window.scrollTo({ top: 0 }); }}
-                                    className={cn("h-9 rounded-md px-2.5 text-sm", tab === t ? "bg-white font-bold shadow-sm" : "text-[var(--color-text-secondary)]")}>
+                                    className={cn("h-11 rounded-md px-2.5 text-sm", tab === t ? "bg-white font-bold shadow-sm" : "text-[var(--color-text-secondary)]")}>
                                     {t === "edit" ? "편집" : "미리보기"}
                                 </button>
                             ))}
                             {started
-                                ? <Link to={`/surveys/${sid}/results`} role="tab" aria-selected={false} className="flex h-9 items-center rounded-md px-2.5 text-sm text-[var(--color-text-secondary)]">결과</Link>
+                                ? <Link to={`/surveys/${sid}/results`} role="tab" aria-selected={false} className="flex h-11 items-center rounded-md px-2.5 text-sm text-[var(--color-text-secondary)]">결과</Link>
                                 : <span role="tab" aria-selected={false} aria-disabled title="응답을 받기 시작하면 볼 수 있어요" className="flex h-9 cursor-not-allowed items-center rounded-md px-2.5 text-sm text-[var(--color-text-muted)]">결과</span>}
                         </div>
                     ) : (

@@ -563,7 +563,7 @@ export function SurveyAnswerFlow({ survey, onSubmit, onReload, draftKey, nameFie
             : !sent && paused ? "다시 열리면 이어서 할 수 있어요. 쓰던 답은 이 기기에 남아 있어요."
                 : sent && strict ? "완전 익명이라 낸 답은 고칠 수 없어요" : "";
         return (
-            <div className={cn(!compact && "flex min-h-dvh flex-col bg-white")}>
+            <div className={cn("[overflow-wrap:anywhere]", !compact && "flex min-h-dvh flex-col bg-white")}>
                 {header}
                 <main className={cn("flex flex-col gap-4", !compact && "mx-auto w-full max-w-lg flex-1 px-5 py-6")}>
                     <div className={cn("flex flex-col items-center gap-3 text-center", !compact && "pt-10")}>
@@ -578,8 +578,8 @@ export function SurveyAnswerFlow({ survey, onSubmit, onReload, draftKey, nameFie
                         <dl className="divide-y divide-gray-100 rounded-2xl border border-gray-200">
                             {shown.map((q) => (
                                 <div key={q.id} className="flex items-baseline justify-between gap-4 px-4 py-3.5">
-                                    <dt className="shrink-0 text-[13px] text-gray-500">{shown.length === 1 && PICKS.has(q.type) ? "내 선택" : q.title || "내 답"}</dt>
-                                    <dd className="min-w-0 break-words text-right text-[15px] font-bold">
+                                    <dt className="min-w-0 max-w-[50%] break-words text-[13px] text-gray-500">{shown.length === 1 && PICKS.has(q.type) ? "내 선택" : q.title || "내 답"}</dt>
+                                    <dd className="min-w-0 flex-1 text-right [overflow-wrap:anywhere] text-[15px] font-bold">
                                         {answerText(q, mine![q.id], survey.candidates[q.id])}
                                     </dd>
                                 </div>
@@ -623,7 +623,7 @@ export function SurveyAnswerFlow({ survey, onSubmit, onReload, draftKey, nameFie
             ? (q.config.options ?? []).filter((o) => o.goto === "submit" && !o.deleted).map((o) => o.label) : []);
 
     return (
-        <div className={cn(!compact && "flex min-h-dvh flex-col bg-gray-50")}>
+        <div className={cn("[overflow-wrap:anywhere]", !compact && "flex min-h-dvh flex-col bg-gray-50")}>
             {header}
             <main className={cn("flex flex-col gap-3", !compact && "mx-auto w-full max-w-lg flex-1 px-4 py-4")}>
                 {first && notice && (

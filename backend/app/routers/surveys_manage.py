@@ -22,7 +22,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.deps import get_current_cohort_id, get_db, require_staff, require_staff_or_viewer, resolve_current_user_row
-from app.models import (Ledger, Member, PushSubscription, Session, Survey, SurveyFile, SurveyParticipation,
+from app.models import (Announcement, Ledger, Member, PushSubscription, Session, Survey, SurveyFile, SurveyParticipation,
                         SurveyResponse, SurveyReward, Team, User)
 from app.schemas.survey import SurveyCreate, SurveyOut, SurveySave, SurveySettings
 from app.services.merit import apply_merit, revert_ledger
@@ -685,7 +685,10 @@ async def delete_survey(sid: int, db: AsyncSession = Depends(get_db),
                         cohort_id: int = Depends(get_current_cohort_id), _=Depends(require_staff)):
     s = await _get(db, cohort_id, sid)
     names = []
-    if await _resp_count(db, sid) == 0:  # 응답 없으면 바로 삭제 — 올리다 만 파일도 디스크에서 (DB 먼저)
+    # 응답 없으면 바로 삭제 — 올리다 만 파일도 디스크에서 (DB 먼저).
+    # 공지에 붙어 있으면 휴지통으로 — 바로 지우면 공지 연결이 SET NULL 로 끊겨 "삭제된 설문" 표시 없이 칸이 사라진다.
+    attached = (await db.execute(select(Announcement.id).where(Announcement.survey_id == sid).limit(1))).first()
+    if await _resp_count(db, sid) == 0 and not attached:
         names = (await db.execute(select(SurveyFile.stored_name).where(SurveyFile.survey_id == sid))).scalars().all()
         await db.delete(s)
     else:
