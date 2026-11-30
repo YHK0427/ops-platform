@@ -5,6 +5,7 @@ import { useMembers } from "@/hooks/useMembers";
 import { cn } from "@/lib/utils";
 import type { Answers, Candidate, SurveyQuestion, SurveySchema } from "@/types/survey";
 import { registry } from "@/components/survey/questions/registry";
+import { answerError } from "@/components/survey/answer/SurveyAnswerFlow";
 
 /** 응답자가 다음에 볼 페이지 번호 (backend walk_path 와 같은 규칙: 마지막으로 고른 선택지의 이동이 우선) — 제출이면 null */
 export function nextPageIndex(s: SurveySchema, answers: Answers, i: number): number | null {
@@ -26,14 +27,25 @@ export function nextPageIndex(s: SurveySchema, answers: Answers, i: number): num
     return j >= 0 ? j : null;
 }
 
-/** 비어 있는 선택지 글은 편집기 예시 글로 보여준다 */
-const filled = (q: SurveyQuestion): SurveyQuestion => (q.config.options?.some((o) => !o.label)
-    ? { ...q, config: { ...q.config, options: q.config.options.map((o, i) => (o.label ? o : { ...o, label: `선택지 ${i + 1}` })) } }
-    : q);
+/** 비어 있는 선택지 글은 편집기 예시 글로, "선택지 섞기"는 응답 화면처럼 섞어서 (key = 선택지마다 고정된 무작위 값 — 글자 칠 때마다 다시 섞이지 않게) */
+const shown = (q: SurveyQuestion, key: (id: string) => number): SurveyQuestion => {
+    const live = q.config.options?.filter((o) => !o.deleted);
+    if (!live) return q;
+    const options = live.map((o, i) => (o.label ? o : { ...o, label: `선택지 ${i + 1}` }));
+    if (q.config.shuffle) options.sort((a, b) => key(a.id) - key(b.id));
+    return { ...q, config: { ...q.config, options } };
+};
 
-/** 답이 비었나 — {text:""}, {options:[]} 같은 빈 값도 안 쓴 것으로 */
-const isEmpty = (v: unknown) => !v || Object.values(v).every((x) =>
-    x == null || x === "" || (Array.isArray(x) ? !x.length : typeof x === "object" && !Object.keys(x).length));
+/** 해시 끝 섞기 (murmur3 fmix32) — 끝 글자만 다른 id 들이 순서대로 줄 서지 않게 */
+const mix = (h: number) => {
+    h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+    h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+    return (h ^ (h >>> 16)) >>> 0;
+};
+
+/** 답이 비었나 — {text:" "}, {options:[]}, {rows:{r:[]}} 같은 빈 값도 안 쓴 것으로 (응답 화면 isEmpty 와 같게) */
+const isEmpty = (v: unknown): boolean => v == null || (typeof v === "string" ? !v.trim()
+    : Array.isArray(v) ? !v.length : typeof v === "object" ? Object.values(v).every(isEmpty) : false);
 
 /**
  * 기수원에게 보이는 모습 — 실제 응답 화면과 같은 Answer 컴포넌트로 그린다. 낸 답은 저장하지 않는다.
@@ -53,12 +65,20 @@ export function PreviewPhone({ schema, title, description, pageIndex, showProgre
     const at = Math.min(view.at, n - 1);
     const page = schema.pages[at];
     const next = page ? nextPageIndex(schema, answers, at) : null;
-    const [errs, setErrs] = useState<Set<string>>(new Set());
-    const go = (i: number) => { setView((v) => ({ ...v, at: i })); setDone(false); setErrs(new Set()); };
-    /** 실제 응답 화면처럼 필수 질문을 비우면 못 넘어간다 */
+    const [errs, setErrs] = useState<Record<string, string>>({});
+    const [seed] = useState(() => String(Math.random())); // 섞기 순서 — 미리보기를 여는 동안 고정
+    const key = (id: string) => mix([...seed + id].reduce((h, ch) => Math.imul(h ^ ch.charCodeAt(0), 16777619), 2166136261));
+    const go = (i: number) => { setView((v) => ({ ...v, at: i })); setDone(false); setErrs({}); };
+    /** 실제 응답 화면처럼 필수·답 검사(이메일·숫자·글자 수·개수…)에 걸리면 못 넘어간다 */
     const advance = () => {
-        const miss = page.questions.filter((q) => !q.hidden && q.required && q.type !== "info" && isEmpty(answers[q.id])).map((q) => q.id);
-        if (miss.length) return setErrs(new Set(miss));
+        const e: Record<string, string> = {};
+        for (const q of page.questions) {
+            if (q.hidden || q.type === "info") continue;
+            const v = answers[q.id];
+            const err = isEmpty(v) ? (q.required ? "필수 질문이에요" : null) : answerError(q, v!, q.type === "people" || q.type === "rank" ? sample : []);
+            if (err) e[q.id] = err;
+        }
+        if (Object.keys(e).length) return setErrs(e);
         if (next === null) setDone(true); else go(next);
     };
 
@@ -83,7 +103,7 @@ export function PreviewPhone({ schema, title, description, pageIndex, showProgre
                 const A = registry[q.type].Answer;
                 const people = q.type === "people" || (q.type === "rank" && !!q.config.people_source);
                 return (
-                    <div key={q.id} className={cn("rounded-xl border bg-white p-3", errs.has(q.id) ? "border-red-400" : "border-[var(--color-border-subtle)]")}>
+                    <div key={q.id} className={cn("rounded-xl border bg-white p-3", errs[q.id] ? "border-red-400" : "border-[var(--color-border-subtle)]")}>
                         <p className="mb-2 break-words text-sm font-bold">
                             {q.title || <span className="font-normal text-[var(--color-text-muted)]">{q.type === "info" ? "안내 글" : "제목 없는 질문"}</span>}
                             {q.required && <span className="ml-0.5 text-[var(--color-accent)]">*</span>}
@@ -91,12 +111,12 @@ export function PreviewPhone({ schema, title, description, pageIndex, showProgre
                         {q.description && q.type !== "info" && <p className="-mt-1 mb-2 whitespace-pre-wrap text-xs text-[var(--color-text-secondary)]">{q.description}</p>}
                         {q.type === "info" && q.description && <p className="mb-2 whitespace-pre-wrap text-sm">{q.description}</p>}
                         {q.image && q.type !== "info" && <img src={q.image} alt="" className="mb-2 max-h-40 w-full rounded-md object-contain" />}
-                        <A q={filled(q)} value={answers[q.id]} candidates={people ? sample : undefined}
+                        <A q={shown(q, key)} value={answers[q.id]} candidates={people ? sample : undefined}
                             onChange={(v) => {
                                 setAnswers((a) => { const c = { ...a }; if (v === undefined) delete c[q.id]; else c[q.id] = v; return c; });
-                                if (errs.has(q.id)) setErrs((e) => { const n = new Set(e); n.delete(q.id); return n; });
+                                if (errs[q.id]) setErrs((e) => { const n = { ...e }; delete n[q.id]; return n; });
                             }} />
-                        {errs.has(q.id) && <p role="alert" className="mt-1.5 text-xs font-medium text-red-600">필수 질문이에요</p>}
+                        {errs[q.id] && <p role="alert" className="mt-1.5 text-xs font-medium text-red-600">{errs[q.id]}</p>}
                     </div>
                 );
             })}

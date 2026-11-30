@@ -29,6 +29,37 @@ export function pageDefaultDest(s: SurveySchema, i: number): string {
     return i === s.pages.length - 1 ? "제출" : "다음 페이지";
 }
 
+/**
+ * 분기가 돌고 돌게 만드는 페이지 id — 서버 validate_schema 순환 검사와 같은 그래프(페이지 끝 이동 + 숨기지 않은 하나 고르기·목록의 선택지 이동).
+ * 고리에 든 페이지 중 앞쪽(자기 포함)으로 되돌아가는 이동이 있는 페이지만 — 거기를 고치면 된다.
+ */
+export function cyclePages(s: SurveySchema): Set<string> {
+    const edges = new Map(s.pages.map((p, i) => {
+        const nx = p.next ?? { type: "next" };
+        const to = [nx.type === "page" ? nx.page_id : nx.type === "submit" ? "submit" : s.pages[i + 1]?.id ?? "submit"];
+        for (const q of p.questions) {
+            if (q.hidden || !BRANCH_TYPES.includes(q.type)) continue;
+            for (const o of q.config.options ?? []) if (o.goto && !o.deleted) to.push(o.goto);
+        }
+        return [p.id, to] as const;
+    }));
+    const out = new Set<string>();
+    // 페이지마다 자기에게 돌아오나 — 페이지는 많아야 수십 개라 단순하게
+    for (const start of edges.keys()) {
+        const seen = new Set<string>();
+        const stack = [...edges.get(start)!];
+        while (stack.length) {
+            const n = stack.pop()!;
+            if (n === start) { out.add(start); break; }
+            if (seen.has(n) || !edges.has(n)) continue;
+            seen.add(n);
+            stack.push(...edges.get(n)!);
+        }
+    }
+    const at = new Map(s.pages.map((p, i) => [p.id, i]));
+    return new Set([...out].filter((id) => edges.get(id)!.some((t) => out.has(t) && at.get(t)! <= at.get(id)!)));
+}
+
 /** 편집 화면 전체가 페이지 묶음에 내려주는 것 */
 export interface EditorUI {
     mobile: boolean;
@@ -55,6 +86,8 @@ export interface EditorUI {
     selecting: boolean;
     toggleSelect: (id: string) => void;
     startSelect: (id: string) => void;
+    /** 분기가 돌고 도는 페이지 (cyclePages) */
+    cycle: Set<string>;
 }
 
 const NOT_TEXT = ["checkbox", "radio", "button", "submit", "reset", "range", "color", "file", "image"];
@@ -235,7 +268,8 @@ function PageEnd({ page, i, ui }: { page: SurveyPage; i: number; ui: EditorUI })
     const nx = page.next ?? { type: "next" };
     const value = branching ? "branch" : nx.type === "page" ? `page:${nx.page_id}` : nx.type;
     const later = pages.slice(i + 2); // 바로 다음은 "다음 페이지"와 같다
-    const pageBack = nx.type === "page" && pages.findIndex((p) => p.id === nx.page_id) <= i;
+    const pageBack = isPageBack(ui.schema, i);
+    const loop = ui.cycle.has(page.id);
     function change(v: string) {
         if (v === "branch") {
             if (branchQ) { ui.setBranch(branchQ, true); ui.setActive(branchQ.id); }
@@ -246,14 +280,16 @@ function PageEnd({ page, i, ui }: { page: SurveyPage; i: number; ui: EditorUI })
         ui.dispatch({ type: "updatePage", pageId: page.id, patch: { next: v.startsWith("page:") ? { type: "page", page_id: v.slice(5) } : { type: v as "next" | "submit" } } });
     }
     return (
-        <div className="flex items-center gap-2 px-1 py-1 text-[13px] text-[var(--color-text-secondary)]">
+        <div className="px-1 py-1">
+        <div className="flex items-center gap-2 text-[13px] text-[var(--color-text-secondary)]">
             <span aria-hidden className="h-px flex-1 bg-[var(--color-border-highlight)]" />
             <label className="flex min-w-0 flex-wrap items-center justify-center gap-2">
                 <span className="shrink-0">페이지 {i + 1}이 끝나면</span>
                 <select value={value} onChange={(e) => change(e.target.value)}
-                    className={cn("h-9 min-w-0 max-w-[230px] rounded-lg border border-violet-200 bg-violet-50 px-2 text-[13px] font-medium text-violet-800", pageBack && "border-red-400")}>
+                    aria-invalid={loop || pageBack || undefined}
+                    className={cn("h-9 min-w-0 max-w-[230px] rounded-lg border border-violet-200 bg-violet-50 px-2 text-[13px] font-medium text-violet-800", (pageBack || loop) && "border-2 border-red-500")}>
                     <option value="branch" disabled={!branchQ}>답에 따라 (질문에서 정함){branchQ ? "" : " — 하나 고르기 질문 필요"}</option>
-                    <option value="next">다음 페이지</option>
+                    <option value="next">{i === pages.length - 1 ? "제출" : "다음 페이지"}</option>
                     {later.map((p, k) => <option key={p.id} value={pageKey(p.id)}>{pageLabel(p, i + 2 + k)}(으)로</option>)}
                     {pageBack && <option value={value}>앞쪽 페이지 (고쳐주세요)</option>}
                     <option value="submit">바로 제출</option>
@@ -261,8 +297,20 @@ function PageEnd({ page, i, ui }: { page: SurveyPage; i: number; ui: EditorUI })
             </label>
             <span aria-hidden className="h-px flex-1 bg-[var(--color-border-highlight)]" />
         </div>
+            {loop && (
+                <p role="alert" className="mt-1 text-center text-xs font-medium text-red-600">
+                    이 페이지에서 가는 곳이 다시 이 페이지로 돌아와요 — {branching ? "선택지 이동" : "가는 곳"}을 뒤쪽 페이지나 제출로 바꿔주세요
+                </p>
+            )}
+        </div>
     );
 }
+
+/** 페이지 끝 이동이 자기나 앞 페이지를 가리키나 (페이지 순서를 바꾸면 생긴다) */
+const isPageBack = (s: SurveySchema, i: number) => {
+    const nx = s.pages[i].next;
+    return nx?.type === "page" && s.pages.findIndex((p) => p.id === nx.page_id) <= i;
+};
 
 export function PageBlock({ page, i, ui }: { page: SurveyPage; i: number; ui: EditorUI }) {
     const s = ui.schema;
@@ -309,7 +357,8 @@ export function PageBlock({ page, i, ui }: { page: SurveyPage; i: number; ui: Ed
                 </div>
                 );
             })}
-            {multi && i < s.pages.length - 1 && <PageEnd page={page} i={i} ui={ui} />}
+            {/* 마지막 페이지는 보통 끝 규칙이 없다 — 순서를 바꿔 앞쪽을 가리키게 됐을 때만 보여 고칠 수 있게 */}
+            {multi && (i < s.pages.length - 1 || ui.cycle.has(page.id) || isPageBack(s, i)) && <PageEnd page={page} i={i} ui={ui} />}
         </section>
     );
 }

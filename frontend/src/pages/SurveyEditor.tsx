@@ -22,7 +22,7 @@ import { questionSummary } from "@/components/survey/editor/QuestionCard";
 import { Outline, dropTarget, flatIds } from "@/components/survey/editor/Outline";
 import { PreviewPhone } from "@/components/survey/editor/PreviewPhone";
 import { TypeSheet } from "@/components/survey/editor/TypeMenu";
-import { pageLabel, typing as typingIn } from "@/components/survey/editor/PageBlock";
+import { cyclePages, pageLabel, typing as typingIn } from "@/components/survey/editor/PageBlock";
 import { pasteable, useClipboard } from "@/components/survey/editor/useClipboard";
 import { MobileSelection, SelectionBar, type SelectionActions } from "@/components/survey/editor/SelectionBar";
 import { ANON_LABEL, AUD_LABEL, SettingsSheet } from "@/components/survey/editor/SettingsSheet";
@@ -226,6 +226,8 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
 
     const all = useMemo(() => schema.pages.flatMap((p) => p.questions.map((q) => ({ q, pageId: p.id }))), [schema]);
     const numberOf = useMemo(() => new Map(all.filter(({ q }) => !q.hidden).map(({ q }, i) => [q.id, i + 1])), [all]);
+    /** 분기가 돌고 도는 페이지 — 작성 중 자동 저장은 막지 않고(서버도 시작할 때 막는다) 화면에 빨갛게 */
+    const cycle = useMemo(() => cyclePages(schema), [schema]);
     const active = all.find((x) => x.q.id === activeId);
     const activePageIdx = Math.max(0, schema.pages.findIndex((p) => p.id === active?.pageId));
 
@@ -265,8 +267,18 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
         flushSync(() => { id = addAfterActive(); });
         document.getElementById(`q-${id}`)?.querySelector<HTMLInputElement>("input:not([type=file])")?.focus();
     };
+    /** 펼친 질문이 없을 때 "지금 위치" = 화면 가운데보다 위로 머리가 올라간 마지막 페이지 */
+    const pageInView = () => {
+        let id = schema.pages[0].id;
+        for (const p of schema.pages) {
+            const el = document.getElementById(`page-${p.id}`);
+            if (el && el.getBoundingClientRect().top < window.innerHeight / 2) id = p.id;
+        }
+        return id;
+    };
     const addPage = () => {
-        const afterPageId = active?.pageId ?? schema.pages[schema.pages.length - 1].id;
+        // 컴퓨터의 맨 아래 "+ 페이지 추가"는 맨 끝, 휴대폰 아래 고정 막대는 보고 있는 페이지 다음
+        const afterPageId = active?.pageId ?? (mobile ? pageInView() : schema.pages[schema.pages.length - 1].id);
         const page = { id: newId("p"), title: "", description: "", next: { type: "next" as const }, questions: [] };
         dispatch({ type: "addPage", page, afterPageId });
         setActive(null);
@@ -373,14 +385,17 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
             if (t.closest?.("[role=dialog],[role=alertdialog],[role=menu],[data-radix-popper-content-wrapper]")) return;
             if (t !== document.body && !rootRef.current?.contains(t)) return;
             const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
-            if (mod && k === "z") { e.preventDefault(); if (e.shiftKey) st.redo(); else st.undo(); return; }
-            if (mod && k === "y") { e.preventDefault(); st.redo(); return; }
+            // Alt+↑↓ 는 한 줄 칸(질문 제목)에서도 — 여러 줄 칸·목록(Alt+↓ = 펼치기)은 브라우저에 맡긴다
             if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+                if (t.closest?.("textarea, select, [contenteditable=true]")) return;
                 const ids = targets();
                 if (ids.length) { e.preventDefault(); moveBy(ids, e.key === "ArrowUp" ? -1 : 1); }
                 return;
             }
+            // 글 칸 안의 Ctrl+Z 는 글자만 되돌린다 (편집 기록을 되돌리면 방금 만든 질문이 지워진다)
             if (typingIn(t)) return;
+            if (mod && k === "z") { e.preventDefault(); if (e.shiftKey) st.redo(); else st.undo(); return; }
+            if (mod && k === "y") { e.preventDefault(); st.redo(); return; }
             if (e.key === "Escape" && sel.length) { clearSel(); return; }
             if (mod && (k === "c" || k === "x")) {
                 if (window.getSelection()?.toString()) return; // 글자를 긁어 둔 거면 글자 복사
@@ -452,12 +467,12 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
         mobile, schema, dispatch, activeId, setActive, focusId, clearFocus: () => setFocusId(null),
         focusPageId, clearPageFocus: () => setFocusPageId(null),
         addQuestion, removeQuestion, removePage, branchForced, setBranch, dropHint, draggingId: dragId, numberOf,
-        selected: new Set(sel), selecting, toggleSelect, startSelect,
+        selected: new Set(sel), selecting, toggleSelect, startSelect, cycle,
     };
 
     const s = doc.settings;
     const summary = [AUD_LABEL[s.audience] ?? s.audience, ANON_LABEL[s.anonymity] ?? s.anonymity,
-        s.closes_at ? `${fmtWhen(s.closes_at)} 마감` : s.max_responses ? `선착순 ${s.max_responses}명` : "마감 없음"].join(" · ");
+        [s.closes_at && `${fmtWhen(s.closes_at)} 마감`, s.max_responses && `선착순 ${s.max_responses}명`].filter(Boolean).join(" · ") || "마감 없음"].join(" · ");
     const responses = latest.response_count ?? 0;
     const started = ["OPEN", "PAUSED", "CLOSED"].includes(latest.status);
     const choiceWithOther = active && ["single", "multi", "dropdown"].includes(active.q.type);
@@ -502,11 +517,13 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
                         <div role="tablist" aria-label="보기" className="flex shrink-0 whitespace-nowrap rounded-lg bg-[var(--color-muted)] p-1">
                             {(["edit", "preview"] as const).map((t) => (
                                 <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => { setTab(t); window.scrollTo({ top: 0 }); }}
-                                    className={cn("h-9 rounded-md text-sm", started ? "px-2.5" : "px-3", tab === t ? "bg-white font-bold shadow-sm" : "text-[var(--color-text-secondary)]")}>
+                                    className={cn("h-9 rounded-md px-2.5 text-sm", tab === t ? "bg-white font-bold shadow-sm" : "text-[var(--color-text-secondary)]")}>
                                     {t === "edit" ? "편집" : "미리보기"}
                                 </button>
                             ))}
-                            {started && <Link to={`/surveys/${sid}/results`} role="tab" aria-selected={false} className="flex h-9 items-center rounded-md px-2.5 text-sm text-[var(--color-text-secondary)]">결과</Link>}
+                            {started
+                                ? <Link to={`/surveys/${sid}/results`} role="tab" aria-selected={false} className="flex h-9 items-center rounded-md px-2.5 text-sm text-[var(--color-text-secondary)]">결과</Link>
+                                : <span role="tab" aria-selected={false} aria-disabled title="응답을 받기 시작하면 볼 수 있어요" className="flex h-9 cursor-not-allowed items-center rounded-md px-2.5 text-sm text-[var(--color-text-muted)]">결과</span>}
                         </div>
                     ) : (
                         <>
@@ -575,6 +592,15 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
                                 className="min-h-[40px] self-start rounded-xl border border-[var(--color-border)] bg-white px-3.5 py-2 text-left text-[13px] text-[var(--color-text-secondary)] hover:border-[var(--color-border-highlight)]">
                                 {summary} <b className="ml-1 text-[var(--color-accent-hover)]">바꾸기</b>
                             </button>
+                            {cycle.size > 0 && (
+                                <p role="alert" className="flex items-start gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-[13px] text-red-800">
+                                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                                    <span>
+                                        <b>페이지 이동이 돌고 돌아요</b> ({schema.pages.flatMap((p, i) => (cycle.has(p.id) ? [i + 1] : [])).join("·")}페이지) — 응답자가 같은 페이지를 끝없이 보게 돼요.
+                                        빨간 표시된 페이지 끝·선택지 이동을 고쳐주세요. 고치기 전에는 응답 받기를 시작할 수 없어요.
+                                    </span>
+                                </p>
+                            )}
                             {selecting && <p className="px-0.5 text-xs text-[var(--color-text-secondary)]">질문을 길게 누르면 선택 모드 · 눌러서 더 고르기</p>}
                             {s.anonymity === "NAMED" && (
                                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 rounded-xl border border-[var(--color-border)] bg-white px-4 py-3">

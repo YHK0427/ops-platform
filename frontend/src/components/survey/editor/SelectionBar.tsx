@@ -57,7 +57,7 @@ export function SelectionBar({ top = 76, ...a }: SelectionActions & { top?: numb
     );
 }
 
-/** 휴대폰 — 길게 눌러 들어오는 선택 모드: 위 [✕ · N개 선택됨 · 전체 선택], 아래 [복사·복제·페이지로·순서·삭제] */
+/** 휴대폰 — 길게 눌러 들어오는 선택 모드: 위 [✕ · N개 선택됨 · 전체 선택], 아래 [복사·잘라내기·복제·페이지로·순서·삭제] */
 export function MobileSelection(a: SelectionActions) {
     const [order, setOrder] = useState(false);
     const b = "flex h-14 flex-col items-center justify-center gap-1 rounded-lg text-xs disabled:opacity-35";
@@ -70,9 +70,10 @@ export function MobileSelection(a: SelectionActions) {
                 <button type="button" onClick={a.onSelectAll} className="h-10 px-2.5 text-[13px]">전체 선택</button>
             </div>
             <div role="toolbar" aria-label="선택한 질문"
-                className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 gap-0.5 border-t border-[var(--color-border)] bg-white px-2 pt-2"
+                className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-6 gap-0.5 border-t border-[var(--color-border)] bg-white px-2 pt-2"
                 style={{ paddingBottom: "max(12px, env(safe-area-inset-bottom))" }}>
                 <button type="button" className={b} disabled={none} onClick={a.onCopy}><Copy className="h-5 w-5" aria-hidden />복사</button>
+                <button type="button" className={b} disabled={none} onClick={a.onCut}><Scissors className="h-5 w-5" aria-hidden />잘라내기</button>
                 <button type="button" className={b} disabled={none} onClick={a.onDuplicate}><CopyPlus className="h-5 w-5" aria-hidden />복제</button>
                 {a.pages.length > 1 ? (
                     <PagesMenu pages={a.pages} onPick={a.onMoveTo}>

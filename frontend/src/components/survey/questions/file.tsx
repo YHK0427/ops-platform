@@ -12,12 +12,19 @@ const HARD_MAX_MB = 50;
 
 export function Editor({ q, onChange }: EditorProps) {
     const set = cfgSetter(q, onChange);
+    const [capped, setCapped] = useState(false);
+    // 서버가 50MB 넘는 값은 시작할 때 거절한다 — 칠 때 바로 50으로 맞추고 알려 준다
+    const setMb = (n: number | null) => {
+        setCapped(n !== null && n > HARD_MAX_MB);
+        set({ max_mb: n === null ? null : Math.min(Math.max(1, Math.round(n)), HARD_MAX_MB) });
+    };
     return (
         <div className="space-y-1">
             <SelectField<Accept> label="파일 종류" value={q.config.accept ?? "ANY"}
                 options={[["ANY", "모든 파일"], ["IMAGE", "이미지"], ["PDF", "PDF"]]} onChange={(accept) => set({ accept })} />
             <NumField label="최대 몇 개" value={q.config.max_files} min={1} onChange={(n) => set({ max_files: n })} />
-            <NumField label={`파일당 최대 크기(MB, ${HARD_MAX_MB} 이하)`} value={q.config.max_mb} min={1} max={HARD_MAX_MB} onChange={(n) => set({ max_mb: n })} />
+            <NumField label={`파일당 최대 크기(MB, ${HARD_MAX_MB} 이하)`} value={q.config.max_mb} min={1} max={HARD_MAX_MB} onChange={setMb} />
+            {capped && <p role="status" className="text-right text-xs text-amber-700">파일당 최대 {HARD_MAX_MB}MB까지 정할 수 있어서 {HARD_MAX_MB}으로 맞췄어요</p>}
         </div>
     );
 }

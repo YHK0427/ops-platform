@@ -14,6 +14,7 @@ import { useMembers } from "@/hooks/useMembers";
 import { useSurveyAction } from "@/hooks/useSurveys";
 import type { Survey, SurveySchema, SurveySettings } from "@/types/survey";
 import { hasSameTeam } from "./SettingsSheet";
+import { cyclePages } from "./PageBlock";
 
 const DOW = "일월화수목금토";
 export const fmtWhen = (iso: string) => {
@@ -94,6 +95,7 @@ export function PublishDialog({ open, onOpenChange, survey, settings: s, schema,
     const start = async () => {
         setErr("");
         if (closeErr) return;
+        if (cyclePages(schema).size) return setErr("페이지 이동이 돌고 돌아요. 편집 화면의 빨간 표시를 고친 뒤 시작해 주세요.");
         if (when === "later" && (!at || new Date(at) <= new Date())) return setErr("시작 시각은 지금보다 뒤여야 해요");
         setBusy(true);
         try {
