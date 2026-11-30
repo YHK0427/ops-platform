@@ -572,7 +572,7 @@ async def block_anon_http(db):
             cells = [c for row in ws.iter_rows() for c in row]
             assert not any(c.data_type == "f" for c in cells), "수식 셀이 있으면 안 됨"
             if sv == s2:
-                assert any(c.value == "'=1+1" and c.data_type == "s" for c in cells), [c.value for c in cells]
+                assert any(c.value == "=1+1" and c.data_type == "s" for c in cells), [c.value for c in cells]
         print("  OK  익명 결과: 미응답자에 응답자 없음, 응답 목록에 식별값 없음, 엑셀 헤더에 이름·제출 시각 없음")
 
         pv = httpx.get(f"{mg}/{s1}/rewards/preview", headers=hs).json()
