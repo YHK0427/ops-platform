@@ -33,7 +33,7 @@ export function pasteable(qs: SurveyQuestion[], foreign = true): SurveyQuestion[
         delete c.hidden;
         if (c.config.options) c.config.options = c.config.options.filter((o) => !o.deleted).map((o) => ({ ...o, goto: null }));
         if (foreign) {
-            const strip = (p: PeopleConfig) => ({ ...p, pick_ids: [], exclude_ids: [], session_id: p.source === "SAME_TEAM" ? null : p.session_id });
+            const strip = (p: PeopleConfig) => ({ ...p, pick_ids: [], exclude_ids: [], session_id: p.source === "SAME_TEAM" ? null : p.session_id, board_id: null });
             if (c.type === "people") c.config = { ...c.config, ...strip(c.config as PeopleConfig) };
             if (c.config.people_source) c.config.people_source = strip(c.config.people_source);
         }

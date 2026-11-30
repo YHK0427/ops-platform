@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
 import api from "@/lib/api";
@@ -19,7 +19,7 @@ const PRESETS: { key: Key; title: string; desc: string; tags?: string[]; example
     { key: "blank", title: "빈 설문", desc: "처음부터 자유롭게. 모든 질문 종류를 쓸 수 있어요", example: "예: 12월 MT 참가 조사" },
     {
         key: "best_cooperation", title: "베스트협력상",
-        desc: "\"사람 고르기 · 같은 팀원 · 1명\" 질문 하나 + 익명. 세션을 고르면 팀이 자동으로 들어와요",
+        desc: "\"사람 고르기 · 같은 팀원 · 1명\" 질문 하나 + 익명. 세션이나 팀빌딩을 고르면 팀이 자동으로 들어와요",
         tags: ["팀별", "익명"], example: "예: 11주차 베스트협력상",
     },
     { key: "people_pick", title: "사람 뽑기", desc: "명단에서 몇 명 고르기. 발전왕(2명)처럼 기수 전체나 세션 출석자 중에서", example: "예: 이번 달 발전왕" },
@@ -37,21 +37,25 @@ export function NewSurveyDialog({ open, onOpenChange }: { open: boolean; onOpenC
     const create = useCreateSurvey();
     const [key, setKey] = useState<Key | null>(null);
     const [title, setTitle] = useState("");
-    const [sessionId, setSessionId] = useState<number | null>(null);
+    const [teamSrc, setTeamSrc] = useState(""); // "s:세션id" | "b:팀빌딩 보드id"
     const [copyFrom, setCopyFrom] = useState<number | null>(null);
     const [busy, setBusy] = useState(false);
     const { data: sessions = [] } = useSessions();
     const { data: surveys = [] } = useManageSurveys();
     const teamSessions = sessions.filter((s) => s.type === "TEAM").sort((a, b) => b.date.localeCompare(a.date));
+    const { data: boards = [] } = useQuery<{ id: number; name: string }[]>({
+        queryKey: ["tb-boards"], enabled: key === "best_cooperation",
+        queryFn: async () => (await api.get("/team-building/boards")).data,
+    });
     const preset = PRESETS.find((p) => p.key === key);
-    const needSession = key === "best_cooperation" && teamSessions.length > 0;
-    const ready = !!key && !!title.trim() && (!needSession || !!sessionId) && (key !== "copy" || !!copyFrom);
+    const needSession = key === "best_cooperation" && (teamSessions.length > 0 || boards.length > 0);
+    const ready = !!key && !!title.trim() && (!needSession || !!teamSrc) && (key !== "copy" || !!copyFrom);
 
-    const pick = (k: Key) => { setKey(k); setSessionId(null); setCopyFrom(null); };
+    const pick = (k: Key) => { setKey(k); setTeamSrc(""); setCopyFrom(null); };
     const close = (v: boolean) => {
         if (busy) return;
         onOpenChange(v);
-        if (!v) { setKey(null); setTitle(""); setSessionId(null); setCopyFrom(null); }
+        if (!v) { setKey(null); setTitle(""); setTeamSrc(""); setCopyFrom(null); }
     };
 
     async function submit() {
@@ -61,9 +65,13 @@ export function NewSurveyDialog({ open, onOpenChange }: { open: boolean; onOpenC
             const s: Survey = await create.mutateAsync(key === "copy" ? { copy_from: copyFrom! } : { preset_key: key! });
             // 만들 때 정한 제목·세션을 바로 넣어 둔다 (프리셋은 제목을 비워 두게 되어 있다)
             const schema = structuredClone(s.schema);
-            if (sessionId) {
+            if (teamSrc) {
+                const [k, id] = teamSrc.split(":");
                 for (const p of schema.pages) for (const q of p.questions) {
-                    if (q.type === "people" && q.config.source === "SAME_TEAM") q.config.session_id = sessionId;
+                    if (q.type === "people" && q.config.source === "SAME_TEAM") {
+                        q.config.session_id = k === "s" ? Number(id) : null;
+                        q.config.board_id = k === "b" ? Number(id) : null;
+                    }
                 }
             }
             const body: SurveySaveBody = {
@@ -131,17 +139,26 @@ export function NewSurveyDialog({ open, onOpenChange }: { open: boolean; onOpenC
                         </label>
                         {key === "best_cooperation" && (
                             <label className="block space-y-1 text-sm">
-                                <span className="font-medium">팀을 가져올 세션 {needSession && <span className="text-[var(--color-accent)]">필수</span>}</span>
-                                {teamSessions.length ? (
-                                    <select value={sessionId ?? ""} onChange={(e) => setSessionId(Number(e.target.value) || null)}
-                                        className="h-11 w-full rounded-md border border-input bg-white px-2 text-base sm:text-sm">
-                                        <option value="">세션을 고르세요</option>
-                                        {teamSessions.map((s) => (
-                                            <option key={s.id} value={s.id}>{s.title} · {md(s.date)}{s.teams?.length ? ` (${s.teams.length}팀)` : ""}</option>
-                                        ))}
+                                <span className="font-medium">팀을 가져올 곳 {needSession && <span className="text-[var(--color-accent)]">필수</span>}</span>
+                                {needSession ? (
+                                    <select value={teamSrc} onChange={(e) => setTeamSrc(e.target.value)}
+                                        className="h-11 w-full min-w-0 rounded-md border border-input bg-white px-2 text-base sm:text-sm">
+                                        <option value="">세션이나 팀빌딩을 고르세요</option>
+                                        {!!teamSessions.length && (
+                                            <optgroup label="세션 팀">
+                                                {teamSessions.map((s) => (
+                                                    <option key={s.id} value={`s:${s.id}`}>{s.title} · {md(s.date)}{s.teams?.length ? ` (${s.teams.length}팀)` : ""}</option>
+                                                ))}
+                                            </optgroup>
+                                        )}
+                                        {!!boards.length && (
+                                            <optgroup label="팀빌딩 (세션 만들기 전)">
+                                                {boards.map((b) => <option key={b.id} value={`b:${b.id}`}>{b.name}</option>)}
+                                            </optgroup>
+                                        )}
                                     </select>
                                 ) : (
-                                    <p className="text-[13px] text-amber-700">팀 세션이 아직 없어요. 만든 뒤 편집 화면에서 골라도 돼요.</p>
+                                    <p className="text-[13px] text-amber-700">팀 세션도 팀빌딩도 아직 없어요. 만든 뒤 편집 화면에서 골라도 돼요.</p>
                                 )}
                             </label>
                         )}

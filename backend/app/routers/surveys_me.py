@@ -10,13 +10,13 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.deps import get_db, get_respondent
-from app.models import Member, Survey, SurveyFile, SurveyParticipation, SurveyResponse, Team, User
+from app.models import Member, Survey, SurveyFile, SurveyParticipation, SurveyResponse, User
 from app.services.portal_excuse import sniff_type
 from app.services.survey_access import VISIBLE as _VISIBLE, in_audience as _in_audience, rid as _rid, view_rng
 from app.services.survey_answers import AnswerError, clean_answers, unseen_changes
 from app.services.survey_guard import check_disk
 from app.services.survey_identity import anon_key, kst_midnight
-from app.services.survey_roster import candidates_for, team_of
+from app.services.survey_roster import candidates_for, team_of, team_names
 from app.services.survey_schema import find_question, iter_questions, respondent_view
 
 router = APIRouter(prefix="/surveys/me", tags=["surveys-me"])
@@ -107,9 +107,8 @@ async def my_surveys(db: AsyncSession = Depends(get_db), ctx=Depends(get_respond
     rows = [s for s in rows if _in_audience(s, ctx)]
     done = await _answered_ids(db, ctx, rows)
     # 팀별 설문이면 내 팀 이름 (목록 칩)
-    my_team = {s.id: team_of(s.snapshot or {}, ctx.member_id) for s in rows if ctx.kind == "MEMBER" and s.team_session_id}
-    tids = {t for t in my_team.values() if t}
-    tname = dict((await db.execute(select(Team.id, Team.name).where(Team.id.in_(tids)))).all()) if tids else {}
+    my_team = {s.id: team_of(s.snapshot or {}, ctx.member_id) for s in rows if ctx.kind == "MEMBER" and (s.snapshot or {}).get("teams")}
+    tname = await team_names(db, {t for t in my_team.values() if t})
     out = {"pending": [], "answered": [], "missed": []}
     for s in rows:
         item = {"id": s.id, "title": s.title, "status": s.status, "closes_at": s.closes_at, "answered": s.id in done,
@@ -160,9 +159,9 @@ async def get_my_survey(sid: int, db: AsyncSession = Depends(get_db), ctx=Depend
          "confirm_message": s.confirm_message, "schema_version": s.schema_version, "can_submit": _is_open(s),
          "schema": respondent_view(s.schema, s.shuffle_questions, view_rng(s, f"{ctx.kind}:{_rid(ctx)}")),
          "candidates": await _candidate_names(db, s, ctx), "team": None}
-    tid = team_of(s.snapshot or {}, ctx.member_id) if ctx.kind == "MEMBER" and s.team_session_id else None
+    tid = team_of(s.snapshot or {}, ctx.member_id) if ctx.kind == "MEMBER" else None
     if tid:
-        d["team"] = (await db.execute(select(Team.name).where(Team.id == tid))).scalar()
+        d["team"] = (await team_names(db, [tid])).get(tid)
     if s.anonymity != "NAMED" and ctx.preview:  # 운영진 미리보기로 익명 응답자의 답을 엿보지 못하게
         d["submitted"], d["my_response"] = None, None
     elif s.anonymity == "ANON_STRICT":  # 내 답은 찾을 수 없다 — 냈는지만

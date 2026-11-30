@@ -26,7 +26,7 @@ export const hasSameTeam = (s: SurveySchema) => s.pages.some((p) => p.questions.
 /** 같은 팀원 질문들이 고른 세션 수 — 2개 이상이면 시작 못 한다 (서버 validate_schema) */
 export const sameTeamSessionCount = (s: SurveySchema) => new Set(s.pages.flatMap((p) => p.questions.flatMap((q) => {
     const src = q.type === "people" ? q.config : q.config.people_source;
-    return src?.source === "SAME_TEAM" ? [src.session_id ?? null] : [];
+    return src?.source === "SAME_TEAM" ? [src.board_id ? `b:${src.board_id}` : `s:${src.session_id ?? ""}`] : [];
 }))).size;
 
 const pad = (n: number) => String(n).padStart(2, "0");

@@ -68,3 +68,13 @@ def test_snapshot_drops_members_with_no_teammate_to_pick():
     # 4 = 1인 팀, 5 = 팀원 6 이 빼기 목록이라 고를 사람 0명 → 대상 아님. 6 은 5 를 고를 수 있다.
     assert snap["audience"]["member_ids"] == [1, 2, 6]
     assert set(snap["teams"]) == {"10", "11", "12"}  # 운영진 경고(_check_counts)가 그 팀을 찾게 팀은 남긴다
+
+
+def test_board_teams_from_assignment():
+    from app.services.survey_roster import board_teams
+    data = {"assignment": {"m3": 2, "m1": 1, "m2": 2, "u7": 1, "m9": "pool", "m4": 1, "x": 3}}
+    assert board_teams(data) == {"-1": [1, 4], "-2": [2, 3]}
+    assert board_teams({}) == {} and board_teams(None) == {}
+    snap = {"teams": board_teams(data), "candidates": {"q_team": [1, 2, 3, 4]}}
+    assert team_of(snap, 3) == -2
+    assert candidates_for(snap, TEAM_Q, _ctx(1, -1)) == [4]

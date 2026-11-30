@@ -7,7 +7,7 @@ from app.services.survey_schema import iter_questions
 
 _ANON = {"NAMED": 0, "ANON": 1, "ANON_STRICT": 2}
 _AUD = {"SELECTED": 0, "MEMBERS": 1, "MEMBERS_STAFF": 2, "ANYONE": 3}
-_ROSTER_KEYS = ("source", "session_id", "people_source")
+_ROSTER_KEYS = ("source", "session_id", "board_id", "people_source")
 _ROSTER_SETS = ("pick_ids", "exclude_ids")
 
 

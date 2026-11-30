@@ -134,10 +134,10 @@ def validate_schema(schema):
             ps = c.get("people_source")
             src = c if t == "people" else (ps if isinstance(ps, dict) else {})
             if src.get("source") == "SAME_TEAM":
-                sid = src.get("session_id")
-                same_team.add(sid if isinstance(sid, (str, int)) else repr(sid))
+                key = ("board", src["board_id"]) if src.get("board_id") else ("session", src.get("session_id"))
+                same_team.add(repr(key))
     if len(same_team) > 1:
-        errs.append("'같은 팀원' 질문들의 세션이 서로 달라요. 한 설문에선 한 세션 팀만 쓸 수 있어요.")
+        errs.append("'같은 팀원' 질문들의 팀(세션·팀빌딩 보드)이 서로 달라요. 한 설문에선 한 곳의 팀만 쓸 수 있어요.")
 
     ids = {p["id"] for p in pages if isinstance(p.get("id"), str)}
     graph = {}
