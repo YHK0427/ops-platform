@@ -218,11 +218,14 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
             st.reset(d);
         } else showConflict(latest.schema_version);
     }, [latest, saveState, showConflict, st]);
-    const overwrite = () => {
-        // 나중 저장이 이긴다 — 최신 버전 위에 내 것을 저장
-        version.current = Math.max(latestVer.current, latest.schema_version, version.current);
-        failed.current = null;
+    const overwrite = async () => {
+        // 나중 저장이 이긴다 — 최신 버전 위에 내 것을 저장.
+        // 서버 것을 먼저 다시 받는다: 이어서 뜨는 확인 창의 "취소"가 낡은 서버 모습(예: 되살리기 전 hidden)으로 되돌리면 같은 창이 또 뜬다
         setConflictOpen(false);
+        await qc.refetchQueries({ queryKey: surveyKeys.one(sid) }).catch(() => { /* 못 받아도 아는 버전으로 저장 */ });
+        const fresh = qc.getQueryData<Survey>(surveyKeys.one(sid));
+        version.current = Math.max(latestVer.current, fresh?.schema_version ?? 0, latest.schema_version, version.current);
+        failed.current = null;
         setSaveState("error");
         void doSave(docRef.current);
     };
