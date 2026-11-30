@@ -175,7 +175,7 @@ def _people_cfgs(schema):
 
 async def _validate_open(db, survey, *, title=True, only=None) -> list[str]:
     """only = 사람 출처를 검사할 질문 ID (None = 전부). 시작된 설문 저장은 새 질문만 —
-    시작 뒤 고른 사람이 비활성되거나 팀·세션가 지워져도 기존 질문 때문에 저장이 영영 막히지 않게."""
+    시작 뒤 고른 사람이 비활성되거나 팀·세션이 지워져도 기존 질문 때문에 저장이 영영 막히지 않게."""
     errs = []
     if title and not (survey.title or "").strip():
         errs.append("제목을 입력해주세요.")
@@ -194,7 +194,7 @@ async def _validate_open(db, survey, *, title=True, only=None) -> list[str]:
         if src == "SAME_TEAM":
             sid = sid or survey.team_session_id
             if not sid:
-                errs.append(f"'{name}': 같은 팀원 질문에 세션를 골라주세요.")
+                errs.append(f"'{name}': 같은 팀원 질문에 세션을 골라주세요.")
             elif not (await db.execute(select(Team.id).join(Session, Session.id == Team.session_id).where(
                     Team.session_id == sid, Session.cohort_id == survey.cohort_id).limit(1))).first():
                 errs.append(f"'{name}': 선택한 세션에 팀이 없어요.")
@@ -202,7 +202,7 @@ async def _validate_open(db, survey, *, title=True, only=None) -> list[str]:
             ok = sid and (await db.execute(select(Session.id).where(
                 Session.id == sid, Session.cohort_id == survey.cohort_id))).first()
             if not ok:
-                errs.append(f"'{name}': 출석 세션를 찾을 수 없어요.")
+                errs.append(f"'{name}': 출석 세션을 찾을 수 없어요.")
         elif src == "PICK":
             ids = set(cfg.get("pick_ids") or [])
             n = (await db.execute(select(func.count()).select_from(Member).where(
@@ -428,7 +428,7 @@ async def save_survey(sid: int, body: SurveySave, request: Request, db: AsyncSes
     _trashed(s)
     if new_set["team_session_id"] and not (await db.execute(select(Session.id).where(
             Session.id == new_set["team_session_id"], Session.cohort_id == cohort_id))).first():
-        raise HTTPException(400, "다른 기수의 세션는 쓸 수 없어요")
+        raise HTTPException(400, "다른 기수의 세션은 쓸 수 없어요")
     if new_set["closes_at"]:
         new_set["closes_at"] = _aware(new_set["closes_at"])
     total = await _resp_count(db, sid)
