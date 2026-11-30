@@ -65,6 +65,10 @@ export const setToken = (token: string | null, remember?: boolean) => {
 
 export const getToken = () => _accessToken;
 
+/** 다시 해 보면 될 실패 — 응답 없음(타임아웃·네트워크)·서버 오류·요청 많음. 401·403 처럼 서버가 답한 거절은 아니다 */
+export const isTransient = (err: unknown) =>
+    axios.isAxiosError(err) && (!err.response || err.response.status >= 500 || err.response.status === 429);
+
 const api = axios.create({
     baseURL: "/api/v1",
     headers: { "Content-Type": "application/json" },

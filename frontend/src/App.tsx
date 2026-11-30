@@ -344,6 +344,8 @@ export default function App() {
         <Toaster
           theme="light"
           position="bottom-right"
+          // 휴대폰(600px 이하)은 아래 고정 버튼(제출·다음·아래 막대·탭바) 위로 띄운다 — 오류 토스트가 제출을 덮지 않게
+          mobileOffset={{ bottom: "calc(96px + env(safe-area-inset-bottom))" }}
           toastOptions={{
             style: {
               background: "rgba(255,255,255,0.95)",

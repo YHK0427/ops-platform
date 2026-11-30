@@ -7,6 +7,7 @@ import {
 } from "react";
 import memberApi, { setMemberToken, getMemberToken, isMemberPreview } from "@/lib/memberApi";
 import { unsubscribePush, resyncPushSubscription } from "@/lib/push";
+import { isTransient } from "@/lib/api";
 
 export interface MemberUser {
     member_id: number;
@@ -52,17 +53,24 @@ export function MemberAuthProvider({ children }: { children: React.ReactNode }) 
             setIsLoading(false);
             return;
         }
-        fetchMemberMe()
+        let stop = false, wait = 2000;
+        const load = () => fetchMemberMe()
             .then((data) => {
                 setMember(data);
+                setIsLoading(false);
                 // 앱 열 때 자동 재구독 — 권한 허용 상태면 끊긴/갱신된 구독 자가복구
                 // 미리보기 탭(운영진 브라우저)에서는 푸시 구독을 건드리지 않는다
                 if (!isMemberPreview()) void resyncPushSubscription(memberApi, { subscribePath: "/notifications/subscribe" });
             })
             .catch((err) => {
+                if (stop) return;
+                // 느리거나 끊긴 건 로그아웃이 아니다 — 로그인 화면으로 보내지 않고 다시 묻는다 (운영진 AuthContext 와 같게)
+                if (isTransient(err)) { setTimeout(load, wait); wait = Math.min(wait * 2, 30_000); return; }
                 if (err?.response?.status === 401) setMemberToken(null);
-            })
-            .finally(() => setIsLoading(false));
+                setIsLoading(false);
+            });
+        void load();
+        return () => { stop = true; };
     }, []);
 
     const login = useCallback(async (username: string, password: string, remember = true, cohortId?: number) => {

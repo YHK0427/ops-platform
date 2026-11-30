@@ -5,7 +5,7 @@ import {
     useEffect,
     useState,
 } from "react";
-import api, { setToken, getToken } from "@/lib/api";
+import api, { setToken, getToken, isTransient } from "@/lib/api";
 import { unsubscribePush, resyncPushSubscription } from "@/lib/push";
 
 interface AuthUser {
@@ -37,6 +37,8 @@ interface LoginResult {
 interface AuthContextValue {
     user: AuthUser | null;
     isLoading: boolean;
+    /** 처음 내 정보를 못 받아 다시 묻는 중 (서버가 느리거나 연결이 끊김) */
+    unstable: boolean;
     totpPending: TotpPending | null;
     login: (username: string, password: string, remember?: boolean, cohortId?: number) => Promise<LoginResult>;
     verifyTotp: (code: string) => Promise<void>;
@@ -49,6 +51,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
     const [user, setUser] = useState<AuthUser | null>(null);
     const [isLoading, setIsLoading] = useState(true);
+    const [unstable, setUnstable] = useState(false);
     const [totpPending, setTotpPending] = useState<TotpPending | null>(null);
 
     useEffect(() => {
@@ -57,16 +60,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             setIsLoading(false);
             return;
         }
-        api.get<AuthUser>("/members/me")
+        let stop = false, wait = 2000;
+        const load = () => api.get<AuthUser>("/members/me")
             .then(({ data }) => {
                 setUser(data);
+                setIsLoading(false);
                 // 앱 열 때 자동 재구독 — 권한 허용 상태면 끊긴/갱신된 구독 자가복구
                 void resyncPushSubscription(api, { subscribePath: "/notifications/ops/subscribe" });
             })
             .catch((err) => {
+                if (stop) return;
+                // 느리거나 끊긴 것(타임아웃·네트워크·5xx·429)은 로그아웃이 아니다 — 로그인 화면으로 보내지 않고 다시 묻는다
+                if (isTransient(err)) {
+                    setUnstable(true);
+                    setTimeout(load, wait);
+                    wait = Math.min(wait * 2, 30_000);
+                    return;
+                }
                 if (err?.response?.status === 401) setToken(null);
-            })
-            .finally(() => setIsLoading(false));
+                setIsLoading(false);
+            });
+        void load();
+        return () => { stop = true; };
     }, []);
 
     const login = useCallback(async (username: string, password: string, remember?: boolean, cohortId?: number): Promise<LoginResult> => {
@@ -123,15 +138,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // 같은 기기 공용 사용 대비 — 토큰 비우기 전에 푸시 구독 정리(인증 필요).
         await unsubscribePush(api, { subscribePath: "/notifications/ops/subscribe" });
         try { await api.delete("/auth/logout"); } catch { /* ignore */ }
-        // 운영진이 설문에 쓰던 답(survey_draft:u{아이디}:*)도 지운다
-        try { Object.keys(localStorage).filter((k) => k.startsWith("survey_draft:u")).forEach((k) => localStorage.removeItem(k)); } catch { /* 저장소 막힘 */ }
+        // 운영진이 설문에 쓰던 답(survey_draft:u{아이디}:*)과 질문 복사함(survey_clipboard*)도 지운다
+        try {
+            Object.keys(localStorage).filter((k) => k.startsWith("survey_draft:u") || k.startsWith("survey_clipboard"))
+                .forEach((k) => localStorage.removeItem(k));
+        } catch { /* 저장소 막힘 */ }
         setToken(null);
         setUser(null);
         window.location.href = "/login";
     }, []);
 
     return (
-        <AuthContext.Provider value={{ user, isLoading, totpPending, login, verifyTotp, cancelTotp, logout }}>
+        <AuthContext.Provider value={{ user, isLoading, unstable, totpPending, login, verifyTotp, cancelTotp, logout }}>
             {children}
         </AuthContext.Provider>
     );

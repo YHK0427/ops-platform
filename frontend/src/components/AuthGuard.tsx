@@ -3,10 +3,10 @@ import { useAuth } from "@/context/AuthContext";
 import { useHoldSplash } from "@/lib/bootSplash";
 
 export function AuthGuard() {
-    const { user, isLoading } = useAuth();
+    const { user, isLoading, unstable } = useAuth();
     const location = useLocation();
 
-    if (isLoading) return <AuthLoading />;
+    if (isLoading) return <AuthLoading unstable={unstable} />;
 
     if (!user) {
         return <Navigate to="/login" replace />;
@@ -26,11 +26,12 @@ export function AuthGuard() {
     return <Outlet />;
 }
 
-function AuthLoading() {
+function AuthLoading({ unstable }: { unstable: boolean }) {
     useHoldSplash();  // 첫 접속이면 로고 화면을 유지
     return (
-        <div className="min-h-screen flex items-center justify-center">
+        <div className="min-h-screen flex flex-col items-center justify-center gap-3">
             <span className="inline-block w-6 h-6 border-2 border-[var(--color-border)] border-t-[var(--color-accent)] rounded-full animate-spin" />
+            {unstable && <p role="status" className="text-sm text-[var(--color-text-secondary)]">연결이 불안정해요 · 다시 연결하는 중…</p>}
         </div>
     );
 }
