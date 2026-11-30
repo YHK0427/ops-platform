@@ -240,6 +240,19 @@ def clean_answers(schema, answers, ctx, candidates):
     return out
 
 
+def unseen_changes(schema, answers, seen):
+    """응답 중 설문이 바뀌었을 때 응답자가 모르는 변경 (명세 8장 마지막 줄).
+    seen = 응답자 화면이 지나온 질문 ID. added = 지금 경로에 있는데 못 본 질문,
+    removed = 답했는데 지금은 없어졌거나(지움·숨김) 경로에서 빠져 버려질 질문."""
+    answers = answers if isinstance(answers, dict) else {}
+    seen = {x for x in seen if isinstance(x, str)}
+    path = set(walk_path(schema, {k: (v if isinstance(v, dict) else {}) for k, v in answers.items()}))
+    live = [q["id"] for p, q in iter_questions(schema)
+            if p.get("id") in path and not q.get("hidden") and q.get("type") != "info"]
+    return {"added": [i for i in live if i not in seen],
+            "removed": [k for k in answers if k in seen and k not in set(live)]}
+
+
 def rank_scores(orders, top_n):
     """순위 목록들 -> 항목별 {score(1위 top_n점...), first(1위 횟수), avg(평균 순위)}."""
     acc = {}

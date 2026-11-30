@@ -233,7 +233,14 @@ export interface RespondentSurvey {
     my_response: MyResponse | null;
     schema_version?: number;
     name_required?: boolean;   // 공개 링크 전용
+    /** 공개 링크 전용 — 한 사람 한 번 끔: 낼 때마다 새 응답, 고치기 없음 */
+    multi?: boolean;
 }
+
+/** 제출 본문 — schema_version·seen 은 응답자가 본 설문 (응답 중 바뀌면 서버가 409 schema_changed) */
+export interface SubmitBody { answers: Answers; schema_version?: number; seen?: string[] }
+/** 409 — 응답자가 못 본 새 질문(added) · 버려질 답(removed) 의 질문 ID */
+export interface SchemaChanged { added: string[]; removed: string[] }
 /** 공개 링크인데 로그인이 필요한 설문 */
 export interface PublicLoginRequired { login_required: true; id: number; title: string }
 

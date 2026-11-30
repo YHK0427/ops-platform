@@ -13,7 +13,7 @@ from app.deps import get_db, get_respondent
 from app.models import Member, Survey, SurveyFile, SurveyParticipation, SurveyResponse, Team, User
 from app.services.portal_excuse import sniff_type
 from app.services.survey_access import VISIBLE as _VISIBLE, in_audience as _in_audience, rid as _rid, view_rng
-from app.services.survey_answers import AnswerError, clean_answers
+from app.services.survey_answers import AnswerError, clean_answers, unseen_changes
 from app.services.survey_guard import check_disk
 from app.services.survey_identity import anon_key, kst_midnight
 from app.services.survey_roster import candidates_for, team_of
@@ -33,6 +33,11 @@ def _now():
 
 def _is_open(s) -> bool:
     return s.status == "OPEN" and not (s.closes_at and s.closes_at <= _now())
+
+
+def _need_open(s) -> None:
+    if not _is_open(s):  # 멈춤은 마감이 아니다 (명세 7장) — 화면 본문 "잠시 멈췄어요" 와 같은 말로
+        raise HTTPException(409, "잠시 멈춘 설문이에요. 다시 열리면 이어서 낼 수 있어요" if s.status == "PAUSED" else "마감됐어요")
 
 
 async def _survey(db, ctx, sid, *, lock=False) -> Survey:
@@ -184,8 +189,7 @@ async def save_response(db, s, body, ctx):
     guest = ctx.kind == "GUEST"
     if guest and s.anonymity == "NAMED" and not (ctx.guest_name or "").strip():
         return JSONResponse({"missing": [], "invalid": {"guest_name": "이름을 입력해 주세요."}}, status_code=422)
-    if not _is_open(s):
-        raise HTTPException(409, "마감됐어요")
+    _need_open(s)
     if s.anonymity == "ANON_STRICT" and await _participated(db, s, ctx):
         raise HTTPException(409, "완전 익명은 수정할 수 없어요")
     # 한 사람 한 번 끔 = 계정 없는 사람은 낼 때마다 새 응답 (기기 연결 값을 안 남겨 유니크에 안 걸린다). 로그인은 그대로 1회.
@@ -193,11 +197,22 @@ async def save_response(db, s, body, ctx):
     existing = None if multi else await _my_response(db, s, ctx)
     if existing is not None and not s.allow_edit:
         raise HTTPException(409, "이미 제출했어요. 수정할 수 없어요")
+    full = False  # 이 제출로 선착순 N명이 차면 같은 트랜잭션(설문 행 잠금 안)에서 마감
     if existing is None and s.max_responses is not None:
         n = (await db.execute(select(func.count()).select_from(SurveyResponse)
                               .where(SurveyResponse.survey_id == s.id))).scalar()
         if n >= s.max_responses:
-            raise HTTPException(409, "정원이 모두 찼어요")
+            raise HTTPException(409, "마감됐어요")
+        full = n + 1 >= s.max_responses
+
+    # 응답 중 운영진이 고쳤으면 (응답자가 본 버전과 다름) 못 본 질문·버려질 답을 알려 다시 확인받는다.
+    # 옛 화면(버전을 안 보냄)은 그대로 받는다.
+    seen_v = body.get("schema_version")
+    if isinstance(seen_v, int) and seen_v != s.schema_version and isinstance(body.get("seen"), list):
+        ch = unseen_changes(s.schema or {}, body.get("answers"), body["seen"])
+        if ch["added"] or ch["removed"]:
+            return JSONResponse({"detail": "설문 내용이 바뀌었어요. 확인하고 다시 내주세요.",
+                                 "schema_changed": ch, "schema_version": s.schema_version}, status_code=409)
 
     cands = {qid: [c["id"] for c in v] for qid, v in (await _candidate_names(db, s, ctx)).items()}
     try:
@@ -247,6 +262,8 @@ async def save_response(db, s, body, ctx):
                                            member_id=ctx.member_id, user_id=ctx.user_id,
                                            submitted_date=r.submitted_at.date()))
         db.add(r)
+    if full:
+        s.status, s.closed_at = "CLOSED", now
     await db.flush()
     for f in files:
         f.response_id = r.id
@@ -281,8 +298,7 @@ async def upload_file(sid: int, request: Request, question_id: str = Form(...), 
 
 async def store_upload(db, s, ctx, request, question_id, file):
     """파일 저장 본체 — 기수원·운영진 라우터와 공개 라우터가 함께 쓴다."""
-    if not _is_open(s):
-        raise HTTPException(409, "마감됐어요")
+    _need_open(s)
     check_disk()
     if (s.anonymity == "ANON_STRICT" and await _participated(db, s, ctx)) or (
             not s.allow_edit and await _my_response(db, s, ctx)):

@@ -43,7 +43,7 @@ export default function PublicSurvey() {
         <SurveyFileContext.Provider value={file}>
             <SurveyAnswerFlow
                 survey={d}
-                onSubmit={(answers, guest_name) => submit.mutateAsync({ answers, guest_name })}
+                onSubmit={(body, guest_name) => submit.mutateAsync({ ...body, guest_name })}
                 onReload={() => q.refetch()}
                 draftKey={`survey_draft:g:${token}`}
             />

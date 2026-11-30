@@ -179,6 +179,9 @@ async def _validate_open(db, survey, *, title=True, only=None) -> list[str]:
     errs = []
     if title and not (survey.title or "").strip():
         errs.append("제목을 입력해주세요.")
+    # 시작·예약 때만 (title=True) — 시작된 설문 자동 저장은 질문을 다 지웠다 새로 넣는 중일 수 있다
+    if title and not any(not q.get("hidden") and q.get("type") != "info" for _, q in iter_questions(survey.schema or {})):
+        errs.append("답할 질문이 없어요. 질문을 하나 이상 넣어주세요. (안내 글은 질문으로 세지 않아요)")
     errs += validate_schema(survey.schema or {})
     if survey.audience not in _AUDIENCES:
         errs.append("대상 값이 올바르지 않아요.")
@@ -245,8 +248,9 @@ async def _check_counts(db, survey, snap) -> tuple[list[str], list[str]]:
                 names = dict((await db.execute(select(Team.id, Team.name).where(Team.id.in_([int(t) for t in bad])))).all())
                 warnings.append(f"'{name}': 고를 수 있는 팀원이 없는 팀 — " + ", ".join(names.get(int(t), t) for t in bad)
                                 + " (응답 대상에서 빠져요)")
-        elif isinstance(n, int) and len(cands) < n + (excl_self if cfg.get("count_mode", "EXACT") != "MAX" else 0):
-            errs.append(f"'{name}': 후보가 {len(cands)}명뿐이라 {n}명을 고를 수 없어요.")
+        elif isinstance(n, int) and len(cands) < n + (excl := excl_self if cfg.get("count_mode", "EXACT") != "MAX" else 0):
+            errs.append(f"'{name}': 후보가 {len(cands)}명이라 본인을 빼면 {max(len(cands) - 1, 0)}명뿐이에요. {n}명을 고를 수 없어요."
+                        if excl else f"'{name}': 후보가 {len(cands)}명뿐이라 {n}명을 고를 수 없어요.")
     return warnings, errs
 
 

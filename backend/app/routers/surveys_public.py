@@ -52,6 +52,8 @@ async def get_public(token: str, request: Request, db: AsyncSession = Depends(ge
     d = {"id": s.id, "title": s.title, "description": s.description, "status": s.status, "closes_at": s.closes_at,
          "anonymity": s.anonymity, "allow_edit": s.allow_edit, "show_progress": s.show_progress,
          "confirm_message": s.confirm_message, "can_submit": _is_open(s), "name_required": s.anonymity == "NAMED",
+         "schema_version": s.schema_version,
+         "multi": not s.one_per_person,  # 한 사람 한 번 끔 = 낼 때마다 새 응답, 고치기 없음 (명세 6장)
          # 섞기 순서는 기기 토큰마다 고정 (다시 불러와도 같은 순서)
          "schema": respondent_view(s.schema, s.shuffle_questions, view_rng(
              s, guest_hash(x_guest_token) if x_guest_token and 16 <= len(x_guest_token) <= 128 else "guest")),

@@ -60,7 +60,7 @@ async def record_auth_event(
     await db.execute(insert(AuditLog.__table__).values(
         actor_label=label, actor_username=username, actor_role=role, cohort_id=cohort_id,
         operation=operation, table_name="auth_events", row_id=username,
-        entity_label=entity_label, changes={"ip": ip} if ip else None, request_path=request_path,
+        entity_label=_fit(entity_label), changes={"ip": ip} if ip else None, request_path=request_path,
     ))
     await db.commit()
 
@@ -78,7 +78,7 @@ async def record_manual_event(
         actor_label=get_actor_label(), actor_username=get_actor_username(),
         actor_role=get_actor_role(), cohort_id=cohort_id or get_actor_cohort_id(),
         operation=operation, table_name=table_name, row_id=row_id,
-        owner_member_id=owner_member_id, entity_label=entity_label,
+        owner_member_id=owner_member_id, entity_label=_fit(entity_label),
         changes=changes, request_path=request_path or current_request_path.get(),
     ))
 
@@ -101,12 +101,21 @@ def _owner_member_id(snapshot: dict) -> int | None:
     return None
 
 
+_LABEL_MAX = 200  # AuditLog.entity_label String(200) — 넘으면 감사 INSERT 가 실패해 원래 저장까지 500 이 된다
+
+
+def _fit(name, suffix: str = "") -> str:
+    """이름 + 꼬리("(설문)" 등)가 칸에 들어가게 이름 쪽을 자른다 — 꼬리(종류)는 남긴다."""
+    name, room = str(name), _LABEL_MAX - len(suffix)
+    return (name if len(name) <= room else name[:room - 1] + "…") + suffix
+
+
 def _entity_label(table_name: str, snapshot: dict) -> str:
     kind = _TABLE_LABELS_KO.get(table_name, table_name)
     for field in _LABEL_FIELD_PRIORITY:
         val = snapshot.get(field)
         if val:
-            return f"{val}({kind})"
+            return _fit(val, f"({kind})")
     for field in _LABEL_TEXT_FALLBACK:
         val = snapshot.get(field)
         if val:
@@ -117,7 +126,7 @@ def _entity_label(table_name: str, snapshot: dict) -> str:
     for field in _LABEL_HINT_FALLBACK:
         val = snapshot.get(field)
         if val:
-            return f"{val} {kind}"
+            return _fit(val, f" {kind}")
     pk = snapshot.get("id")
     return f"{kind}#{pk}" if pk is not None else kind
 

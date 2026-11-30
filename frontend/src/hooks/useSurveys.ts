@@ -7,8 +7,8 @@ import publicApi from "@/lib/publicApi";
 import { ledgerKeys } from "@/hooks/useLedger";
 import { useAuth } from "@/context/AuthContext";
 import type {
-    Answers, Blocked, MySurveyList, NeedsAck, PublicLoginRequired, RespondentSurvey, RewardPreview, Survey, SurveyListItem,
-    SurveyFileNames, SurveyResponseItem, SurveyResults, SurveySaveBody,
+    Blocked, MySurveyList, NeedsAck, PublicLoginRequired, RespondentSurvey, RewardPreview, SchemaChanged, SubmitBody, Survey,
+    SurveyListItem, SurveyFileNames, SurveyResponseItem, SurveyResults, SurveySaveBody,
 } from "@/types/survey";
 
 const M = "/surveys/manage";
@@ -72,7 +72,10 @@ export interface SaveHandlers {
 export function useSaveSurvey(id: number, h: SaveHandlers = {}) {
     const qc = useQueryClient();
     return useMutation({
-        mutationFn: async (body: SurveySaveBody) => (await api.put<Survey>(`${M}/${id}`, body)).data,
+        // keepalive fetch — 탭을 닫거나 새로고침해도 나간 저장이 끝까지 간다 (XHR 은 페이지와 같이 취소됨).
+        // 브라우저 keepalive 한도(64KB)를 넘는 큰 설문은 평소 요청으로.
+        mutationFn: async (body: SurveySaveBody) => (await api.put<Survey>(`${M}/${id}`, body,
+            new Blob([JSON.stringify(body)]).size < 60_000 ? { adapter: "fetch", fetchOptions: { keepalive: true } } : undefined)).data,
         onSuccess: (s) => {
             qc.setQueryData(surveyKeys.one(id), (old: Survey | undefined) => (old ? { ...old, ...s } : s));
             qc.invalidateQueries({ queryKey: ["surveys", "list"] });
@@ -251,10 +254,16 @@ export function useMySurvey(id: number | undefined, staff = false) {
 export function useSubmitResponse(id: number, staff = false) {
     const qc = useQueryClient();
     return useMutation({
-        mutationFn: async (answers: Answers) =>
-            (await respondentApi(staff).put<{ ok: true; confirm_message: string }>(`/surveys/me/${id}/response`, { answers })).data,
+        mutationFn: async (body: SubmitBody) =>
+            (await respondentApi(staff).put<{ ok: true; confirm_message: string }>(`/surveys/me/${id}/response`, body)).data,
         onSuccess: () => qc.invalidateQueries({ queryKey: surveyKeys.mine() }),
     });
+}
+
+/** 응답 중 설문이 바뀐 409 에서 {added, removed} 꺼내기 — 아니면 null */
+export function schemaChanged(e: unknown): SchemaChanged | null {
+    const r = isAxiosError(e) ? e.response : undefined;
+    return r?.status === 409 && r.data?.schema_changed ? r.data.schema_changed : null;
 }
 
 /** 제출 오류에서 {missing, invalid} 꺼내기 — 422 가 아니면 null */
@@ -309,9 +318,9 @@ export function usePublicSurvey(token: string | undefined) {
 export function useSubmitPublicResponse(token: string) {
     const qc = useQueryClient();
     return useMutation({
-        mutationFn: async (v: { answers: Answers; guest_name?: string }) =>
+        mutationFn: async (v: SubmitBody & { guest_name?: string }) =>
             (await publicApi.put<{ ok: true; confirm_message: string }>(`/surveys/${token}/response`, {
-                answers: v.answers, guest_name: v.guest_name, guest_token: getGuestToken(token),
+                ...v, guest_token: getGuestToken(token),
             }, { headers: { "X-Guest-Token": getGuestToken(token) } })).data,
         onSuccess: () => qc.invalidateQueries({ queryKey: surveyKeys.pub(token) }),
     });

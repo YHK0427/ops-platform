@@ -7,8 +7,8 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { registry } from "@/components/survey/questions/registry";
 import { ErrorText, type AnswerProps } from "@/components/survey/questions/common";
-import { apiErrorMessage, submitErrors } from "@/hooks/useSurveys";
-import type { AnswerValue, Answers, Candidate, RespondentSurvey, SurveyQuestion, SurveySchema } from "@/types/survey";
+import { apiErrorMessage, schemaChanged, submitErrors } from "@/hooks/useSurveys";
+import type { AnswerValue, Answers, Candidate, RespondentSurvey, SubmitBody, SurveyQuestion, SurveySchema } from "@/types/survey";
 
 // ── 분기 — backend services/survey_schema.py walk_path 와 같은 규칙 ─────────────
 
@@ -129,6 +129,14 @@ export function answerText(q: SurveyQuestion, v: AnswerValue | undefined, cands:
 }
 
 const REQUIRED = "필수 문항이에요";
+const NEW_Q = "새로 생긴 질문이에요";
+/** 고르기 종류 — 제출 후 요약에서 답이 하나면 "내 선택" 이라고 쓴다 (글·점수 답은 질문 제목) */
+const PICKS = new Set(["single", "multi", "dropdown", "people", "rank"]);
+
+/** 이 경로 페이지들의 질문 ID (안내 글 포함 여부 선택) */
+const pathQids = (schema: SurveySchema, path: string[], withInfo: boolean) =>
+    path.flatMap((pid) => schema.pages?.find((p) => p.id === pid)?.questions
+        .filter((q) => withInfo || q.type !== "info").map((q) => q.id) ?? []);
 
 /** 사람 수 규칙 — 서버 _check_count 와 같게: 방식·인원이 둘 다 있어야 검사 (없으면 제한 없음) */
 function countRule(cfg: SurveyQuestion["config"]): { mode: "EXACT" | "MAX" | "MIN"; n: number } | null {
@@ -282,8 +290,8 @@ const isTeamPick = (q: SurveyQuestion, cands?: Candidate[]) =>
 
 export interface SurveyAnswerFlowProps {
     survey: RespondentSurvey;
-    /** 제출 — 실패하면 throw (422 {missing, invalid} 는 흐름이 그 질문에 표시) */
-    onSubmit: (answers: Answers, guestName?: string) => Promise<unknown>;
+    /** 제출 — 실패하면 throw (422 {missing, invalid} 는 흐름이 그 질문에 표시, 409 schema_changed 는 안내 뒤 다시 확인) */
+    onSubmit: (body: SubmitBody, guestName?: string) => Promise<unknown>;
     /** 최신 설문 다시 받기 (제출 뒤·422·409) */
     onReload: () => Promise<unknown>;
     /** 쓰던 답 보관 localStorage 키 — 사람마다 다르게 */
@@ -336,7 +344,11 @@ export function SurveyAnswerFlow({ survey, onSubmit, onReload, draftKey, nameFie
     const [busy, setBusy] = useState(false);
     const [justSent, setJustSent] = useState<Answers | null>(null);
     const [jump, setJump] = useState(false);
+    // 응답자가 확인한 설문 (버전·내용). 창을 다시 보면 react-query 가 설문을 새로 받아 화면은 바뀌지만,
+    // 제출 때는 이걸 보내 서버가 못 본 새 질문·버려질 답을 알려 준다 (409 schema_changed).
     const version = useRef(survey.schema_version);
+    const seen = useRef(schema);
+    const changed = useRef<{ added: string[]; removed: string[] } | null>(null);
     const cards = useRef(new Map<string, HTMLElement>());
     const scrollTo = useRef<string | null>(null);
     const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -375,16 +387,28 @@ export function SurveyAnswerFlow({ survey, onSubmit, onReload, draftKey, nameFie
     useEffect(() => {
         if (!jump) return;
         setJump(false);
+        const ch = changed.current;
+        changed.current = null;
         if (survey.schema_version !== version.current) {
             version.current = survey.schema_version;
-            toast.info("설문 내용이 바뀌었어요. 표시된 질문을 다시 확인해 주세요.");
+            if (!ch) toast.info("설문 내용이 바뀌었어요. 표시된 질문을 다시 확인해 주세요.");
+        }
+        seen.current = schema;
+        if (ch) {
+            const quote = (t?: string) => `"${t || "질문"}"`;
+            const lines = [
+                ch.added.length ? `새 질문: ${ch.added.map((id) => quote(allQs.find((q) => q.id === id)?.title)).join(", ")}` : "",
+                ch.removed.length ? `없어진 질문 (쓴 답은 빼고 내요): ${ch.removed.map(quote).join(", ")}` : "",
+            ].filter(Boolean);
+            toast.info("설문 내용이 바뀌었어요. 확인하고 다시 내주세요.", { description: lines.join("\n"), duration: 8000 });
+            if (!ch.added.length) return; // 없어지기만 했으면 이 자리에서 그대로 다시 내면 된다
         }
         const path = walkPath(schema, answers);
         const at = path.findIndex((pid) => pages.find((p) => p.id === pid)?.questions.some((q) => errors[q.id]));
         if (at >= 0) {
             // 앞 페이지로 돌아가면 왜 돌아갔는지 알려준다 (그냥 넘어가면 "제출했더니 1페이지로" 처럼 보인다)
             const bad = pages.find((p) => p.id === path[at])!.questions.find((q) => errors[q.id])!;
-            toast.error(`"${bad.title || "질문"}" — ${errors[bad.id]}`);
+            if (!ch) toast.error(`"${bad.title || "질문"}" — ${errors[bad.id]}`);
             setHistory(path.slice(0, at + 1));
             scrollTo.current = bad.id;
         } else if (errors.guest_name) {
@@ -396,7 +420,7 @@ export function SurveyAnswerFlow({ survey, onSubmit, onReload, draftKey, nameFie
             setHistory(path.slice(0, 1));
             window.scrollTo({ top: 0 });
         }
-    }, [jump, survey, schema, answers, errors, pages]);
+    }, [jump, survey, schema, answers, errors, pages, allQs]);
 
     // 그린 뒤 스크롤
     useEffect(() => {
@@ -412,7 +436,8 @@ export function SurveyAnswerFlow({ survey, onSubmit, onReload, draftKey, nameFie
     const isLast = !!cur && nextPage(schema, answers, cur) === "submit";
     const isVote = allQs.length > 0 && allQs.every((q) => q.type === "people" || q.type === "info");
     const strict = survey.anonymity === "ANON_STRICT";
-    const canEdit = survey.allow_edit && survey.can_submit && !strict;
+    // multi = 공개 링크 + 한 사람 한 번 끔: 낼 때마다 새 응답이라 고치기는 없고 "한 번 더 내기"만
+    const canEdit = survey.allow_edit && survey.can_submit && !strict && !survey.multi;
 
     const setAnswer = (id: string, v: AnswerValue | undefined) => {
         dirty.current = true;
@@ -434,20 +459,30 @@ export function SurveyAnswerFlow({ survey, onSubmit, onReload, draftKey, nameFie
     }
 
     async function submit() {
-        const keep = new Set(path.flatMap((pid) => pages.find((p) => p.id === pid)?.questions.map((q) => q.id) ?? []));
+        // 본 설문(seen)의 경로 답도 보낸다 — 그새 지워진 질문의 답이면 서버가 "없어진 질문"으로 알려 준다
+        const seenIds = pathQids(seen.current, walkPath(seen.current, answers), false);
+        const keep = new Set([...pathQids(schema, path, true), ...seenIds]);
         const body = Object.fromEntries(Object.entries(answers).filter(([k, v]) => keep.has(k) && !isEmpty(v)));
         const name = guestNameNeeded ? guestName.trim()
             : survey.name_required ? (body[nameQs[0]] as { text?: string } | undefined)?.text?.trim() : undefined;
         setBusy(true);
         try {
-            await onSubmit(body, name);
+            await onSubmit({ answers: body, schema_version: version.current, seen: seenIds }, name);
             clearDraft();
             setJustSent(body);
             setEditing(false);
             await onReload();
         } catch (e) {
+            const ch = schemaChanged(e);
             const se = submitErrors(e);
-            if (se) {
+            if (ch) {
+                // 없어진 질문 이름은 본 설문에서 (새 설문엔 없다). 새 질문은 표시해서 그 페이지로 데려간다
+                const old = (seen.current.pages ?? []).flatMap((p) => p.questions);
+                changed.current = { added: ch.added, removed: ch.removed.map((id) => old.find((q) => q.id === id)?.title ?? "") };
+                setErrors(Object.fromEntries(ch.added.map((id) => [id, NEW_Q])));
+                await onReload();
+                setJump(true);
+            } else if (se) {
                 const errs: Record<string, string> = { ...se.invalid };
                 for (const id of se.missing) errs[id] = REQUIRED;
                 if (errs._) toast.error(errs._);
@@ -478,7 +513,9 @@ export function SurveyAnswerFlow({ survey, onSubmit, onReload, draftKey, nameFie
     }
 
     function startEdit() {
-        setAnswers(startAnswers());
+        version.current = survey.schema_version;
+        seen.current = schema;
+        setAnswers(startAnswers()); // multi 는 내 답·쓰던 답이 없어 빈 새 응답
         setHistory(pages[0] ? [pages[0].id] : []);
         setErrors({});
         setEditing(true);
@@ -536,7 +573,7 @@ export function SurveyAnswerFlow({ survey, onSubmit, onReload, draftKey, nameFie
                         <dl className="divide-y divide-gray-100 rounded-2xl border border-gray-200">
                             {shown.map((q) => (
                                 <div key={q.id} className="flex items-baseline justify-between gap-4 px-4 py-3.5">
-                                    <dt className="shrink-0 text-[13px] text-gray-500">{shown.length === 1 ? "내 선택" : q.title}</dt>
+                                    <dt className="shrink-0 text-[13px] text-gray-500">{shown.length === 1 && PICKS.has(q.type) ? "내 선택" : q.title || "내 답"}</dt>
                                     <dd className="min-w-0 break-words text-right text-[15px] font-bold">
                                         {answerText(q, mine![q.id], survey.candidates[q.id])}
                                     </dd>
@@ -552,6 +589,12 @@ export function SurveyAnswerFlow({ survey, onSubmit, onReload, draftKey, nameFie
                         <button type="button" onClick={startEdit}
                             className={cn("rounded-2xl border border-gray-300 bg-white font-bold text-gray-900", compact ? "h-11 text-sm" : "h-[52px] text-[15px]")}>
                             수정하기
+                        </button>
+                    )}
+                    {sent && survey.multi && survey.can_submit && (
+                        <button type="button" onClick={startEdit}
+                            className={cn("rounded-2xl border border-gray-300 bg-white font-bold text-gray-900", compact ? "h-11 text-sm" : "h-[52px] text-[15px]")}>
+                            한 번 더 내기
                         </button>
                     )}
                     {onHome && (

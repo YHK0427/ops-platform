@@ -199,3 +199,10 @@ def test_view_rng_same_respondent_same_order():
         s, True, view_rng(SimpleNamespace(id=7, schema_version=3), who))["pages"][0]["questions"]]
     assert ids("MEMBER:5") == ids("MEMBER:5")  # 다시 불러와도 같은 순서
     assert len({tuple(ids(f"MEMBER:{m}")) for m in range(10)}) > 1  # 사람마다는 다르게
+
+
+def test_scale_and_stars_capped_at_10():  # G1-B7 — 20을 치면 20칸이 되던 것
+    assert has(validate_schema({"pages": [page("p_aa", [q("q_aa", "scale", min=1, max=20)])]}), "0~10")
+    assert has(validate_schema({"pages": [page("p_aa", [q("q_aa", "scale", min=-3, max=5)])]}), "0~10")
+    assert has(validate_schema({"pages": [page("p_aa", [q("q_aa", "stars", max=20)])]}), "2~10")
+    assert validate_schema({"pages": [page("p_aa", [q("q_aa", "scale", min=0, max=10), q("q_bb", "stars", max=10)])]}) == []

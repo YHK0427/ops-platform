@@ -153,3 +153,14 @@ def test_date_time_only_input_shapes():
         with pytest.raises(AnswerError) as e:
             clean_answers(s, a, CTX, {})
         assert e.value.invalid, a
+
+
+def test_unseen_changes_added_and_removed():  # G3-B2 — 응답 중 선택 질문 추가 · 질문 지움
+    from app.services.survey_answers import unseen_changes
+    before = ["q_a", "q_b", "q_c"]
+    s = S([Q("q_a", "short"), Q("q_b", "short"), Q("q_new", "short"), Q("q_i", "info")])  # q_c 지움, q_new 추가
+    ch = unseen_changes(s, {"q_a": {"text": "1"}, "q_c": {"text": "3"}}, before)
+    assert ch == {"added": ["q_new"], "removed": ["q_c"]}
+    hidden = S([Q("q_a", "short"), {**Q("q_b", "short"), "hidden": True}])  # 답이 있는 질문은 지우면 숨김
+    assert unseen_changes(hidden, {"q_b": {"text": "x"}}, ["q_a", "q_b"]) == {"added": [], "removed": ["q_b"]}
+    assert unseen_changes(S([Q("q_a", "short")]), {"q_a": {"text": "1"}}, ["q_a"]) == {"added": [], "removed": []}

@@ -87,6 +87,7 @@ export default function SurveyResults() {
     const { data: r, error: rErr } = useSurveyResults(id);
     const { data: resp } = useSurveyResponses(id);
     const close = useSurveyAction(id, "close");
+    const reenable = useSurveyAction(id, "guest-uploads");
     const remind = useRemind(id);
     const [rewardOpen, setRewardOpen] = useState(false);
     const [askClose, setAskClose] = useState(false);
@@ -168,6 +169,21 @@ export default function SurveyResults() {
                     <Badges status={r.status} anonymity={r.anonymity} />
                 </div>
                 {trashed && <p role="status" className="rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">휴지통에 있는 설문이에요. 설문 목록의 휴지통에서 되살릴 수 있어요.</p>}
+                {/* 명세 14장 12번 — 계정 없는 업로드가 한도(1시간 300개 · 5GB)를 넘어 자동으로 멈춤. 확인 뒤 운영진이 다시 켠다 */}
+                {s.guest_uploads_blocked && !trashed && (
+                    <div role="alert" className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 md:flex-row md:items-center">
+                        <p className="min-w-0 flex-1 leading-relaxed">
+                            <b>계정 없는 사람의 파일 올리기를 자동으로 멈췄어요.</b> 한 시간에 300개 또는 5GB를 넘었어요.
+                            이상한 파일이 없는지 확인한 뒤 다시 켜 주세요. 로그인한 사람은 그대로 올릴 수 있어요.
+                        </p>
+                        {manage && (
+                            <button type="button" disabled={reenable.isPending} className={btn}
+                                onClick={() => reenable.mutate(undefined, { onSuccess: () => toast.success("파일 올리기를 다시 켰어요") })}>
+                                {reenable.isPending ? "켜는 중…" : "다시 켜기"}
+                            </button>
+                        )}
+                    </div>
+                )}
                 <StatsCard s={s} r={r} />
                 <div role="tablist" aria-label="결과 보기" className="flex gap-2">
                     {tabs.map(([t, label]) => (

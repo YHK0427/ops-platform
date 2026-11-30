@@ -121,6 +121,10 @@ def validate_schema(schema):
                     errs.append(f"척도 min/max는 숫자여야 합니다: {q.get('id')!r}")
                 elif not lo < hi:
                     errs.append(f"척도 min은 max보다 작아야 합니다: {q.get('id')!r}")
+                elif lo < 0 or hi > 10:  # 명세 5.4 "1~5 (또는 1~10)" — 편집기도 0~1 / 2~10 만 고르게 한다
+                    errs.append(f"'{q.get('title') or q.get('id')}': 점수는 0~10 사이로 정해 주세요.")
+            if t == "stars" and mx is not None and not (_is_num(mx) and 2 <= mx <= 10):
+                errs.append(f"'{q.get('title') or q.get('id')}': 별은 2~10개로 정해 주세요.")
             if t == "file":
                 mb = c.get("max_mb")
                 if mb is not None and not _is_num(mb):
