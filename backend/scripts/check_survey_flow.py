@@ -543,7 +543,7 @@ async def block_anon_http(db):
             assert len(lst[0]["submitted_date"]) == 10
             x = httpx.get(f"{mg}/{sv}/export.xlsx", headers=hs)
             assert x.status_code == 200, x.text
-            ws = load_workbook(io.BytesIO(x.content)).active
+            ws = load_workbook(io.BytesIO(x.content))["응답"]
             head = [c.value for c in ws[1]]
             assert "이름" not in head and "제출 시각" not in head and "제출 날짜" in head and ws.max_row == 3, head
             cells = [c for row in ws.iter_rows() for c in row]

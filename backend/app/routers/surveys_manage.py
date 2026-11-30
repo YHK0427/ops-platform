@@ -29,7 +29,7 @@ from app.services.survey_diff import apply_acks, classify
 from app.routers.surveys_me import _DIR as _FILE_DIR, blur_mtime
 from app.services.survey_guard import reset_survey_counters
 from app.services.survey_identity import anon_key, kst_midnight
-from app.services.survey_results import aggregate, answer_text, reward_preview, safe_cell
+from app.services.survey_results import aggregate, reward_preview
 from app.services.survey_presets import PRESETS
 from app.services.survey_roster import build_snapshot
 from app.services.survey_schema import iter_questions, validate_schema
@@ -831,23 +831,20 @@ async def remind(sid: int, request: Request, db: AsyncSession = Depends(get_db),
 @router.get("/{sid}/export.xlsx")
 async def export_xlsx(sid: int, db: AsyncSession = Depends(get_db), cohort_id: int = Depends(get_current_cohort_id),
                       _=Depends(require_staff_or_viewer)):
-    from openpyxl import Workbook
+    from app.services.survey_export import build_workbook
 
     s = await _get(db, cohort_id, sid)
     rows = await _responses(db, sid)
     named = s.anonymity == "NAMED"
     mn, un = await _names(db, cohort_id, rows, with_respondents=named)
-    qs = [q for _, q in iter_questions(s.schema or {}) if q.get("type") != "info"]
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "응답"
-    ws.append([safe_cell(c) for c in (["이름", "구분", "제출 시각"] if named else ["번호", "제출 날짜"])
-               + [q.get("title", "") + (" (숨김)" if q.get("hidden") else "") for q in qs]])
-    for i, r in enumerate(rows, 1):
-        head = ([mn.get(r.member_id) or un.get(r.user_id) or r.guest_name or "", r.respondent_kind,
-                 r.submitted_at.astimezone(_KST).strftime("%Y-%m-%d %H:%M") if r.submitted_at else ""]
-                if named else [i, _date(r)])
-        ws.append([safe_cell(c) for c in head + [answer_text(q, (r.answers or {}).get(q["id"]), mn, un) for q in qs]])
+    tids = {r.team_id for r in rows if r.team_id is not None} | {int(t) for t in ((s.snapshot or {}).get("teams") or {})}
+    tname = dict((await db.execute(select(Team.id, Team.name).where(Team.id.in_(tids)))).all()) if tids else {}
+    wb = build_workbook(
+        title=s.title, schema=s.schema or {}, anonymity=s.anonymity, mn=mn, un=un, team_names=tname,
+        exported_at=datetime.now(_KST).replace(tzinfo=None),
+        rows=[{"name": mn.get(r.member_id) or un.get(r.user_id) or r.guest_name or "", "kind": r.respondent_kind,
+               "team_id": r.team_id, "answers": r.answers or {},
+               "submitted_at": r.submitted_at.astimezone(_KST) if r.submitted_at else None} for r in rows])
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
