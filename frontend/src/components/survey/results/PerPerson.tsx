@@ -7,7 +7,7 @@ import { downloadSurveyFile, useDeleteResponse } from "@/hooks/useSurveys";
 import { peopleNames, type ResultProps } from "@/components/survey/questions/common";
 import { matchName } from "@/components/survey/questions/people";
 import type { AnswerValue, Survey, SurveyFileNames, SurveyQuestion, SurveyResponseItem } from "@/types/survey";
-import { card, questionsOf } from "./Summary";
+import { card, questionsOf, useArrowKeys } from "./Summary";
 
 type Names = NonNullable<ResultProps["names"]>;
 const DOW = "일월화수목금토";
@@ -102,6 +102,8 @@ export function PerPerson({ s, items, names, anon, files }: { s: Survey; items: 
     const cur = shown[idx];
     const kinds = (["ALL", "MEMBER", "USER", "GUEST"] as Kind[]).filter((k) => k === "ALL" || items.some((it) => it.kind === k));
     const qs = questionsOf(s).filter((q) => !q.hidden);
+    const go = (d: number) => { const t = shown[idx + d]; if (t) setPickedId(t.id); };
+    useArrowKeys(() => go(-1), () => go(1));
 
     const remove = () => {
         if (!cur || !confirm(`${whoOf(cur)}의 응답을 지울까요? 지우면 되돌릴 수 없고, 그 사람은 다시 응답할 수 있어요.`)) return;
@@ -113,7 +115,7 @@ export function PerPerson({ s, items, names, anon, files }: { s: Survey; items: 
 
     return (
         <div className="flex flex-col gap-4 md:flex-row md:items-start">
-            <aside aria-label="응답자" className={cn(card, "flex flex-col gap-2 p-3.5 md:w-[280px] md:shrink-0")}>
+            <aside aria-label="응답자" className={cn(card, "flex flex-col gap-2 p-3.5 md:sticky md:top-20 md:max-h-[calc(100dvh-6rem)] md:w-[280px] md:shrink-0")}>
                 <label htmlFor="resp-find" className="text-[13px] font-bold text-[var(--color-text-secondary)]">응답자 찾기</label>
                 <input id="resp-find" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={anon ? "응답 번호" : "이름 (초성도 돼요)"}
                     className="h-11 rounded-xl border border-[var(--color-border)] px-3 text-base outline-none focus:border-[var(--color-border-highlight)] md:h-10 md:text-sm" />
@@ -127,7 +129,7 @@ export function PerPerson({ s, items, names, anon, files }: { s: Survey; items: 
                         ))}
                     </div>
                 )}
-                <ul className="-mx-1 max-h-[38vh] overflow-y-auto md:max-h-[60vh]">
+                <ul className="-mx-1 max-h-[38vh] overflow-y-auto md:max-h-none md:min-h-0 md:flex-1">
                     {shown.map((it) => (
                         <li key={it.id}>
                             <button type="button" onClick={() => setPickedId(it.id)} aria-current={it === cur}
@@ -135,7 +137,8 @@ export function PerPerson({ s, items, names, anon, files }: { s: Survey; items: 
                                     it === cur ? "bg-rose-50 font-bold" : "hover:bg-[var(--color-hover)]")}>
                                 <span className="min-w-0 truncate">{whoOf(it)}</span>
                                 <span className="shrink-0 text-xs font-normal text-[var(--color-text-secondary)]">
-                                    {it.kind === "GUEST" ? "계정 없음 · " : ""}{when(it)}{it.edited ? " · 수정됨" : ""}
+                                    {it.kind === "GUEST" ? "계정 없음 · " : ""}{when(it)}
+                                    {it.edited && <span className="ml-1 rounded bg-amber-50 px-1 text-amber-700">수정됨</span>}
                                 </span>
                             </button>
                         </li>
@@ -154,11 +157,11 @@ export function PerPerson({ s, items, names, anon, files }: { s: Survey; items: 
                             </span>
                         </div>
                         <span className="flex gap-1.5">
-                            <button type="button" aria-label="이전 응답" disabled={idx <= 0} onClick={() => setPickedId(shown[idx - 1].id)}
+                            <button type="button" aria-label="이전 응답" disabled={idx <= 0} onClick={() => go(-1)}
                                 className="flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--color-border)] disabled:opacity-30 md:h-10 md:w-10">
                                 <ChevronLeft className="h-4 w-4" />
                             </button>
-                            <button type="button" aria-label="다음 응답" disabled={idx >= shown.length - 1} onClick={() => setPickedId(shown[idx + 1].id)}
+                            <button type="button" aria-label="다음 응답" disabled={idx >= shown.length - 1} onClick={() => go(1)}
                                 className="flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--color-border)] disabled:opacity-30 md:h-10 md:w-10">
                                 <ChevronRight className="h-4 w-4" />
                             </button>
