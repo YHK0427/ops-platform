@@ -41,3 +41,30 @@ def test_exclude_self_per_kind_and_rank_config():
     s = {"id": "q_staff", "type": "people", "config": {"source": "STAFF", "exclude_self": True}}
     assert candidates_for(SNAP, s, RespondentCtx(kind="STAFF", user_id=100)) == [101]
     assert candidates_for(SNAP, s, _ctx(100, None)) == [100, 101]  # 멤버 id 100 은 staff 와 무관
+
+
+class _Rows:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def all(self):
+        return self.rows
+
+
+class _TeamDB:
+    """team_map 의 (team_id, member_id) 조회만 흉내 낸다."""
+    async def execute(self, _):
+        return _Rows([(10, 1), (10, 2), (11, 4), (12, 5), (12, 6)])
+
+
+def test_snapshot_drops_members_with_no_teammate_to_pick():
+    import asyncio
+    from types import SimpleNamespace
+    from app.services.survey_roster import build_snapshot
+    schema = {"pages": [{"id": "p1", "questions": [
+        {"id": "q_team", "type": "people", "config": {"source": "SAME_TEAM", "session_id": 9, "exclude_self": True,
+                                                      "exclude_ids": [6]}}]}]}
+    snap = asyncio.run(build_snapshot(_TeamDB(), SimpleNamespace(cohort_id=1, schema=schema, audience="MEMBERS")))
+    # 4 = 1인 팀, 5 = 팀원 6 이 빼기 목록이라 고를 사람 0명 → 대상 아님. 6 은 5 를 고를 수 있다.
+    assert snap["audience"]["member_ids"] == [1, 2, 6]
+    assert set(snap["teams"]) == {"10", "11", "12"}  # 운영진 경고(_check_counts)가 그 팀을 찾게 팀은 남긴다

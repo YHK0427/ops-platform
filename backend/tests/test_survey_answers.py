@@ -125,3 +125,31 @@ def test_respondent_view_hides_and_shuffles():
     got = [o["id"] for o in qs["q_aa1"]["config"]["options"]]
     assert sorted(got) == ["o_0aa", "o_1aa", "o_3aa", "o_4aa"] and "reward" not in qs["q_aa1"]["config"]
     assert len(schema["pages"][0]["questions"]) == 3 and len(opts) == 5  # 원본 불변
+
+
+def test_rank_people_source_ignores_hidden_options():
+    # 사람 명단으로 바꿔도 기본 보기 3개가 config 에 남는다 — 전부 순위 = 후보 수(5), 보기 수(3) 아님
+    opts = [{"id": f"o_{c}"} for c in "abc"]
+    s = S([Q("q_r", "rank", True, options=opts, people_source={"source": "COHORT"})])
+    cands = {"q_r": [2, 3, 4, 5, 6]}
+    assert clean_answers(s, {"q_r": {"order": [6, 5, 4, 3, 2]}}, CTX, cands)
+    with pytest.raises(AnswerError) as e:
+        clean_answers(s, {"q_r": {"order": [2, 3, 4]}}, CTX, cands)
+    assert e.value.invalid["q_r"] == "5개를 순위대로 골라주세요."
+
+
+def test_rank_top_n_capped_at_pool():
+    # 몇 위까지 3 인데 고를 팀원이 2명뿐 — 2명을 다 매기면 된다 (안 그러면 아예 낼 수 없다)
+    s = S([Q("q_r", "rank", True, top_n=3, people_source={"source": "SAME_TEAM"})])
+    assert clean_answers(s, {"q_r": {"order": [3, 2]}}, CTX, {"q_r": [2, 3]})
+
+
+def test_date_time_only_input_shapes():
+    s = S([Q("q_d", "date"), Q("q_t", "time")])
+    assert clean_answers(s, {"q_d": {"date": "2026-11-30"}, "q_t": {"time": "09:05"}}, CTX, {})
+    # 6자리 연도(키보드로 입력 가능), 없는 날, fromisoformat 만 받는 모양, 끝 줄바꿈
+    for a in ({"q_d": {"date": "275760-12-05"}}, {"q_d": {"date": "2026-02-30"}}, {"q_d": {"date": "20261130"}},
+              {"q_d": {"date": "0000-01-01"}}, {"q_t": {"time": "09:05\n"}}, {"q_t": {"time": "9:05"}}):
+        with pytest.raises(AnswerError) as e:
+            clean_answers(s, a, CTX, {})
+        assert e.value.invalid, a

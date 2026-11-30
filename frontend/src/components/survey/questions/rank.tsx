@@ -62,7 +62,8 @@ export function Answer({ q, value, onChange, candidates = [], error }: AnswerPro
             : (q.config.options ?? []).filter((o) => !o.deleted).map((o) => ({ id: o.id, label: o.label })),
         [people, candidates, q.config.options]);
     const order = (value && "order" in value ? value.order : []) as Key[];
-    const cap = q.config.top_n || items.length;
+    // 서버 rank_top_n 과 같게 — 사람 명단이면 후보 수(숨은 기본 보기 무시), 몇 위까지는 후보 수를 넘지 않는다
+    const cap = Math.min(q.config.top_n || items.length, items.length);
     const full = order.length >= cap;
     const label = (id: Key) => items.find((i) => i.id === id)?.label ?? String(id);
     const set = (next: Key[]) => onChange(next.length ? { order: next } : undefined);

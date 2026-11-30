@@ -138,11 +138,17 @@ async def access_log_middleware(request, call_next):
     return response
 
 
+# 설문 응답자 화면(조회·제출·파일). '누가 몇 시 몇 분에 냈다'가 남으면 익명 응답 행의 시각과 짝지어진다.
+# 설문이 익명인지는 DB 를 봐야 알아 경로째 사람·IP·기기를 안 남긴다 — 실명 설문은 응답 행에 이미 이름이 있다.
+_ANON_PATH = re.compile(r"^/api/v1/(surveys/me|public/surveys)(/|$)")
+
+
 def _row(request, status_code: int, start: float, detail: str | None) -> dict:
     path = request.url.path
+    hide = bool(_ANON_PATH.match(path))
 
     # scope 를 먼저 본다 — 미들웨어는 엔드포인트와 다른 태스크라 ContextVar 가 안 보인다
-    actor = request.scope.get("actor") or current_actor.get()
+    actor = None if hide else (request.scope.get("actor") or current_actor.get())
     if actor is None:
         kind, username, label, cohort = "anon", None, None, None
     elif actor.get("member_id") is not None:
@@ -169,7 +175,7 @@ def _row(request, status_code: int, start: float, detail: str | None) -> dict:
         "path": (_ID_RE.sub("/{id}", path) + _entry_source(request, path))[:200],
         "status_code": status_code,
         "duration_ms": int((time.monotonic() - start) * 1000),
-        "ip": _client_ip(request),
-        "user_agent": (request.headers.get("user-agent") or "")[:300] or None,
+        "ip": None if hide else _client_ip(request),
+        "user_agent": None if hide else (request.headers.get("user-agent") or "")[:300] or None,
         "detail": detail if status_code >= 400 else None,
     }

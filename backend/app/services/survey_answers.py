@@ -31,6 +31,7 @@ _PHONE = re.compile(r"^01\d-?\d{3,4}-?\d{4}$")
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _UUID = re.compile(r"^[0-9a-fA-F-]{32,36}$")
+_DATE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")  # 화면 date 칸 모양만 (fromisoformat 은 20261130·2026-W48 도 받는다)
 
 
 def _opts(cfg):
@@ -99,6 +100,13 @@ def _check_count(n, cfg):
         raise ValueError(f"최소 {c}명을 선택해주세요.")
 
 
+def rank_top_n(cfg, cands):
+    """매길 순위 수 — 사람 명단이면 후보 수, 아니면 보기 수가 풀. 몇 위까지(top_n)는 풀보다 클 수 없다.
+    (사람 명단으로 바꿔도 숨은 보기가 config 에 남아 있으니 보기 수를 보면 안 된다)"""
+    pool = len(cands) if isinstance(cfg.get("people_source"), dict) else len(_opts(cfg))
+    return min(cfg.get("top_n") or pool, pool)
+
+
 def _clean_one(q, v, ctx, cands):
     """값 -> 정리된 값. 비어 있으면 None. 형식 오류는 ValueError(사유)."""
     t, cfg = q["type"], q.get("config") or {}
@@ -147,7 +155,7 @@ def _clean_one(q, v, ctx, cands):
         if not isinstance(order, list) or len(set(map(str, order))) != len(order):
             raise ValueError("순위에 중복이 있습니다.")
         src = cfg.get("people_source")
-        top_n = cfg.get("top_n") or len(_opts(cfg)) or len(cands)
+        top_n = rank_top_n(cfg, cands)
         if isinstance(src, dict):
             _people_ids(order, src, set(cands), ctx)
         elif any(o not in _opts(cfg) for o in order):
@@ -167,6 +175,8 @@ def _clean_one(q, v, ctx, cands):
         if not v.get("date"):
             return None
         try:
+            if not _DATE.fullmatch(v["date"]):
+                raise ValueError
             date.fromisoformat(v["date"])
         except (ValueError, TypeError):
             raise ValueError("날짜 형식이 올바르지 않습니다.")
@@ -174,7 +184,7 @@ def _clean_one(q, v, ctx, cands):
     if t == "time":
         if not v.get("time"):
             return None
-        if not isinstance(v["time"], str) or not _TIME.match(v["time"]):
+        if not isinstance(v["time"], str) or not _TIME.fullmatch(v["time"]):
             raise ValueError("시간 형식이 올바르지 않습니다.")
         return {"time": v["time"]}
     if t == "grid":

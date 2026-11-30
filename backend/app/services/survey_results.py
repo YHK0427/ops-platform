@@ -1,6 +1,8 @@
 """설문 결과 집계·상점 미리보기 (순수 함수, DB 없음). 응답 = {"answers": {...}, "team_id": int|None}."""
 from collections import Counter
 
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+
 from app.services.survey_answers import rank_scores
 from app.services.survey_schema import iter_questions, walk_path
 
@@ -63,7 +65,9 @@ def _one(q, responses):
             out["by_team"] = {k: dict(c.most_common()) for k, c in bt.items()}
     elif t == "rank":
         orders = [v["order"] for v in vals if v.get("order")]
-        top_n = cfg.get("top_n") or max((len(o) for o in orders), default=0)
+        longest = max((len(o) for o in orders), default=0)
+        # 몇 위까지가 후보보다 많으면(작은 팀) 실제로 매긴 수가 N — 응답 검사 rank_top_n 과 같은 상한
+        top_n = min([n for n in (cfg.get("top_n"), longest) if n], default=0)
         out["ranking"] = _ranking(orders, top_n)
         out["top_n"] = top_n
         ps = cfg.get("people_source")
@@ -197,5 +201,9 @@ def answer_text(q: dict, a: dict | None, mnames: dict, unames: dict) -> str:
 
 
 def safe_cell(v):
-    """엑셀 수식 주입 방지 — = + - @ 탭 CR 로 시작하는 문자열은 앞에 ' 를 붙인다."""
-    return "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
+    """엑셀 칸 글자 — 엑셀이 못 담는 제어 문자(벨 문자 등 → openpyxl IllegalCharacterError 로 500)는 지우고,
+    수식 주입 방지로 = + - @ 탭 CR 로 시작하면 앞에 ' 를 붙인다 (제어 문자를 지운 뒤에 본다)."""
+    if not isinstance(v, str):
+        return v
+    v = ILLEGAL_CHARACTERS_RE.sub("", v)
+    return "'" + v if v[:1] in ("=", "+", "-", "@", "\t", "\r") else v

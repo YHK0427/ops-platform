@@ -48,3 +48,13 @@ def test_summary_counts_and_grouped_text():
     assert "1. 만족도" in flat and ["좋음", 2, 1.0] in [r[:3] for r in vals]
     assert ["'=1+1", 2] in [r[:2] for r in vals]                # 같은 글 답 묶음
     assert ["1조", "다", 2] in [r[:3] for r in vals]            # 팀 1등
+
+
+def test_control_characters_do_not_break_export():
+    import io
+    rows = [{**ROWS[0], "answers": {"q_txt": {"text": "벨\x07소리\x1b"}}}, {**ROWS[1], "answers": {"q_txt": {"text": "\x07=1+1"}}}]
+    w = build_workbook(title="제목\x00", schema=SCHEMA, anonymity="NAMED", rows=rows, mn={}, un={},
+                       team_names={7: "1조"}, exported_at=datetime(2026, 11, 30, 16, 0))
+    w.save(io.BytesIO())
+    col = [c.value for c in w["응답"]["G"]][1:]
+    assert col == ["벨소리", "'=1+1"]  # 제어 문자를 지운 뒤에도 수식은 막는다

@@ -242,8 +242,10 @@ async def save_response(db, s, body, ctx):
         else:  # 완전 익명: 식별값·시각·수정 기록 없음, 날짜만
             r.submitted_at = kst_midnight(now)
             if not guest:
+                # 날짜는 한국 날짜로 — DB 기본값 current_date 는 UTC 라 새벽 0~9시 제출이 하루 전이 된다
                 db.add(SurveyParticipation(survey_id=s.id, respondent_kind=ctx.kind,
-                                           member_id=ctx.member_id, user_id=ctx.user_id))
+                                           member_id=ctx.member_id, user_id=ctx.user_id,
+                                           submitted_date=r.submitted_at.date()))
         db.add(r)
     await db.flush()
     for f in files:

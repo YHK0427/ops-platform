@@ -39,7 +39,6 @@ export function Answer({ q, value, onChange, error }: AnswerProps) {
                 type={kind === "email" ? "email" : kind === "phone" ? "tel" : "text"}
                 inputMode={kind === "number" ? "decimal" : undefined}
                 autoComplete={q.type === "name" ? "name" : "off"}
-                maxLength={q.config.validate?.kind ? undefined : (q.config.validate?.max ?? undefined)}
                 onChange={(e) => onChange(e.target.value === "" ? undefined : { text: e.target.value })} />
             <ErrorText error={error} />
         </div>

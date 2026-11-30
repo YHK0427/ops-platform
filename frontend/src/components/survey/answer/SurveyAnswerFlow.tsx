@@ -86,11 +86,18 @@ export function dDay(iso: string | null | undefined): string {
 
 // ── 답 ──────────────────────────────────────────────────────────────────
 
+/** 파이썬 str.strip() 과 같은 빈칸만 — JS trim() 은 BOM 을 더 지우고 x1c~x1f·x85 는 안 지운다 */
+const PY_WS = "[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]";
+const PY_STRIP = new RegExp(`^${PY_WS}+|${PY_WS}+$`, "g");
+const pyStrip = (s: string) => s.replace(PY_STRIP, "");
+/** 글자 수 = 파이썬 len (코드 포인트) — .length 는 UTF-16 이라 이모지를 2자로 센다 */
+const pyLen = (s: string) => [...s].length;
+
 function isEmpty(v?: AnswerValue): boolean {
     if (!v) return true;
-    if ("options" in v) return !v.options.length && !v.other?.trim();
-    if ("other" in v) return !v.other.trim();
-    if ("text" in v) return !v.text.trim();
+    if ("options" in v) return !v.options.length && !pyStrip(v.other ?? "");
+    if ("other" in v) return !pyStrip(v.other);
+    if ("text" in v) return !pyStrip(v.text);
     if ("ids" in v) return !v.ids.length;
     if ("order" in v) return !v.order.length;
     if ("file_ids" in v) return !v.file_ids.length;
@@ -145,9 +152,20 @@ function pageErrors(qs: SurveyQuestion[], answers: Answers, cands: Record<string
 
 const PHONE = /^01\d-?\d{3,4}-?\d{4}$/;
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 const DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/; // 파이썬 float() 이 받는 10진수 (inf·nan·0x 제외)
 const range = (lo?: number | null, hi?: number | null) =>
     lo != null && hi != null ? `${lo}~${hi}` : lo != null ? `${lo} 이상` : `${hi} 이하`;
+
+/** 서버 date.fromisoformat + YYYY-MM-DD 모양 — 키보드로 넣은 6자리 연도·없는 날을 막는다 */
+function isIsoDate(s: string): boolean {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+    if (!m) return false;
+    const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+    const dim = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1];
+    return y >= 1 && dim !== undefined && d >= 1 && d <= dim;
+}
 
 /**
  * 비어 있지 않은 답의 형식 오류 — 서버 services/survey_answers.py _clean_one 과 같은 규칙·같은 문구.
@@ -156,7 +174,7 @@ const range = (lo?: number | null, hi?: number | null) =>
 export function answerError(q: SurveyQuestion, v: AnswerValue, cands: Candidate[]): string | null {
     const c = q.config;
     if ("text" in v) {
-        const t = v.text.trim();
+        const t = pyStrip(v.text);
         const { kind, min: lo, max: hi, pattern } = c.validate ?? {};
         if (kind === "phone" && !PHONE.test(t)) return "전화번호 형식이 올바르지 않습니다.";
         if (kind === "email" && !EMAIL.test(t)) return "이메일 형식이 올바르지 않습니다.";
@@ -164,7 +182,7 @@ export function answerError(q: SurveyQuestion, v: AnswerValue, cands: Candidate[
             if (!DECIMAL.test(t) || !Number.isFinite(Number(t))) return "숫자를 입력해주세요.";
             const n = Number(t);
             if ((lo != null && n < lo) || (hi != null && n > hi)) return `${range(lo, hi)} 범위의 숫자를 입력해주세요.`;
-        } else if ((lo != null && t.length < lo) || (hi != null && t.length > hi)) {
+        } else if ((lo != null && pyLen(t) < lo) || (hi != null && pyLen(t) > hi)) {
             return `${range(lo, hi)}자로 입력해주세요.`;
         }
         if (pattern) {
@@ -173,7 +191,7 @@ export function answerError(q: SurveyQuestion, v: AnswerValue, cands: Candidate[
         return null;
     }
     if ("options" in v) {
-        const n = v.options.length + (v.other?.trim() ? 1 : 0);
+        const n = v.options.length + (pyStrip(v.other ?? "") ? 1 : 0);
         if (c.exact != null && n !== c.exact) return `정확히 ${c.exact}개를 선택해주세요.`;
         if (c.min != null && n < c.min) return `최소 ${c.min}개를 선택해주세요.`;
         if (c.max != null && n > c.max) return `최대 ${c.max}개까지 선택할 수 있습니다.`;
@@ -191,7 +209,8 @@ export function answerError(q: SurveyQuestion, v: AnswerValue, cands: Candidate[
         const people = !!c.people_source;
         const pool: (string | number)[] = people ? cands.map((x) => x.id) : opts;
         if (v.order.some((k) => !pool.includes(k))) return "선택할 수 없는 항목입니다.";
-        const topN = c.top_n || opts.length || cands.length;
+        // 서버 rank_top_n: 풀 = 사람 명단이면 후보(숨은 기본 보기 무시), 아니면 보기. 몇 위까지는 풀 수를 넘지 않는다
+        const topN = Math.min(c.top_n || pool.length, pool.length);
         if (v.order.length !== topN) return `${topN}개를 순위대로 골라주세요.`;
         return null;
     }
@@ -202,6 +221,8 @@ export function answerError(q: SurveyQuestion, v: AnswerValue, cands: Candidate[
         if (c.row_required && rows.some((r) => !got.includes(r))) return "모든 행에 응답해주세요.";
         return null;
     }
+    if ("date" in v) return isIsoDate(v.date) ? null : "날짜 형식이 올바르지 않습니다.";
+    if ("time" in v) return TIME.test(v.time) ? null : "시간 형식이 올바르지 않습니다.";
     if ("file_ids" in v) {
         if (c.max_files && v.file_ids.length > c.max_files) return `파일은 최대 ${c.max_files}개까지 올릴 수 있습니다.`;
         return null;

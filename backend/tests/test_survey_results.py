@@ -111,3 +111,10 @@ def test_seen_counts_only_responses_that_reached_the_page():
     assert (out["q_go"]["seen"], out["q_go"]["n"]) == (3, 3)
     assert (out["q_opt"]["seen"], out["q_opt"]["n"]) == (3, 1)
     assert (out["q_x"]["seen"], out["q_x"]["n"]) == (2, 1)
+
+
+def test_rank_top_n_capped_by_longest_order():
+    # 몇 위까지 3 인데 팀원이 2명이라 2개씩만 매김 — 점수는 1위 2점·2위 1점
+    q = {"id": "q1", "type": "rank", "title": "t", "config": {"top_n": 3, "people_source": {"source": "SAME_TEAM"}}}
+    r = aggregate(_schema(q), [{"answers": {"q1": {"order": [1, 2]}}}], "NAMED")["q1"]
+    assert r["top_n"] == 2 and r["ranking"][0]["score"] == 2

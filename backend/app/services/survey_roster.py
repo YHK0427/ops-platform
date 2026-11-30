@@ -68,7 +68,14 @@ async def build_snapshot(db, survey) -> dict:
         cands[q["id"]] = [i for i in ids if i not in ex]
 
     if teams is not None:
-        aud = {"member_ids": sorted({m for ms in teams.values() for m in ms}), "user_ids": []}
+        # 명세 10장: 고를 팀원이 0명(1인 팀 등)인 사람은 대상에서 뺀다 — 운영진 경고는 _check_counts.
+        # teams 에는 남긴다(경고가 그 팀을 찾고, 팀 카드도 보인다).
+        team_qs = [q for _, q in iter_questions(survey.schema or {}) if (_people_cfg(q) or {}).get("source") == "SAME_TEAM"]
+        aud = {"member_ids": sorted(
+            m for tid, ms in teams.items() for m in ms
+            if all(candidates_for({"teams": teams, "candidates": cands}, q,
+                                  RespondentCtx(kind="MEMBER", member_id=m, team_id=int(tid))) for q in team_qs)),
+            "user_ids": []}
     elif survey.audience == "SELECTED":
         aud = {"member_ids": list(survey.audience_member_ids or []), "user_ids": list(survey.audience_user_ids or [])}
     elif survey.audience == "ANYONE":
