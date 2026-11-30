@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import type { CountMode, PeopleConfig, PeopleSourceKind } from "@/types/survey";
 import {
-    Bars, ErrorText, NoResult, ToggleRow, cfgSetter, inputCls, peopleNames,
+    Bars, ErrorText, MoreButton, NoResult, ToggleRow, TopLine, cfgSetter, inputCls, peopleNames,
     type AnswerProps, type EditorProps, type ResultProps,
 } from "./common";
 
@@ -272,10 +272,39 @@ export function Answer({ q, value, onChange, candidates = [], error }: AnswerPro
     );
 }
 
+const PEOPLE_FIRST = 10;
+
+/** 득표순 막대 — 상위 N명(뽑는 수)에 1·2·3 순위, 10명 넘으면 접어 둔다 */
 export function Result({ q, data, names }: ResultProps) {
+    const [all, setAll] = useState(false);
     const nm = peopleNames(q, names);
-    const rows = Object.entries(data?.counts ?? {}).map(([id, count]) => ({ key: id, label: nm[id] ?? id, count }))
+    const rows = Object.entries(data?.counts ?? {}).map(([id, count]) => ({ id, name: nm[id] ?? id, count }))
         .sort((a, b) => b.count - a.count);
     if (!rows.length) return <NoResult />;
-    return <Bars rows={rows} total={data?.n} />;
+    const n = q.config.count ?? 1;
+    // 동점은 같은 순위 (1, 1, 3 …)
+    const rank = rows.map((r) => 1 + rows.filter((x) => x.count > r.count).length);
+    const shown = all ? rows : rows.slice(0, PEOPLE_FIRST);
+    return (
+        <div className="space-y-3">
+            <TopLine rows={rows} total={data?.n} noun="명" />
+            <Bars total={data?.n} rows={shown.map((r, i) => ({
+                key: r.id, count: r.count,
+                label: (
+                    <span className="inline-flex items-center gap-1.5">
+                        {r.count > 0 && rank[i] <= n && (
+                            <span aria-label={`${rank[i]}위`} className={cn("flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold tabular-nums",
+                                rank[i] === 1 ? "bg-[var(--color-accent)] text-white" : "bg-[var(--color-accent-dim)] text-[var(--color-accent-hover)]")}>
+                                {rank[i]}
+                            </span>
+                        )}
+                        <span className="min-w-0 break-words">{r.name}</span>
+                    </span>
+                ),
+            }))} />
+            {rows.length > PEOPLE_FIRST && (
+                <MoreButton onClick={() => setAll(!all)}>{all ? "접기" : `나머지 ${rows.length - PEOPLE_FIRST}명 보기`}</MoreButton>
+            )}
+        </div>
+    );
 }

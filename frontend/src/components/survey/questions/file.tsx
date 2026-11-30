@@ -82,5 +82,12 @@ export function Answer({ q, value, onChange, error }: AnswerProps) {
 
 export function Result({ data }: ResultProps) {
     if (!data || !data.count) return <NoResult />;
-    return <p className="text-sm">올라온 파일 {data.count}개 (응답 {data.n}명)</p>;
+    return (
+        <div className="space-y-1">
+            <p className="text-sm">
+                올라온 파일 <b className="text-base tabular-nums">{data.count}</b>개 · 올린 사람 <b className="text-base tabular-nums">{data.n}</b>명
+            </p>
+            <p className="text-xs text-[var(--color-text-muted)]">파일 목록은 &apos;질문별&apos; 탭에서 볼 수 있어요.</p>
+        </div>
+    );
 }

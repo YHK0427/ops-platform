@@ -2,9 +2,10 @@ import { useId } from "react";
 import { Input } from "@/components/ui/input";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import {
-    Bars, ClearButton, ErrorText, OptionsEditor, ToggleRow, cfgSetter, inputCls, liveOptions, rowCls,
+    Bars, ClearButton, ErrorText, NoResult, OptionsEditor, ToggleRow, TopLine, cfgSetter, inputCls, liveOptions, rowCls,
     type AnswerProps, type EditorProps, type ResultProps,
 } from "./common";
+import { TextList } from "./short";
 
 const OTHER = "__other__";
 
@@ -49,18 +50,21 @@ export function Answer({ q, value, onChange, error }: AnswerProps) {
     );
 }
 
-/** 하나 고르기·목록에서 고르기·여러 개 고르기 공통 결과 — 선택지별 막대 + 기타 */
-export function Result({ data }: ResultProps) {
-    if (!data || !data.n) return <p className="text-sm text-[var(--color-text-muted)]">아직 응답이 없어요.</p>;
+/** 하나 고르기·목록에서 고르기·여러 개 고르기 공통 결과 — 결론 한 줄 + 선택지별 막대 + 기타 */
+export function Result({ q, data }: ResultProps) {
+    if (!data || !data.n) return <NoResult />;
+    const rows = (data.options ?? []).map((o) => ({
+        key: o.id, name: o.deleted ? `${o.label} (지운 선택지)` : o.label, count: o.count, muted: o.deleted,
+    }));
     return (
         <div className="space-y-3">
-            <Bars total={data.n} rows={(data.options ?? []).map((o) => ({
-                key: o.id, label: o.deleted ? `${o.label} (지운 선택지)` : o.label, count: o.count, muted: o.deleted,
-            }))} />
+            <TopLine rows={rows} total={data.n}
+                note={q.type === "multi" ? `응답자 ${data.n}명 중 · 여러 개 고를 수 있어 합이 100%를 넘을 수 있어요` : undefined} />
+            <Bars total={data.n} rows={rows.map((r) => ({ key: r.key, label: r.name, count: r.count, muted: r.muted }))} />
             {!!data.other?.length && (
-                <div>
+                <div className="space-y-1">
                     <p className="text-sm font-medium">기타 답</p>
-                    <ul className="mt-1 list-disc pl-5 text-sm">{data.other.map((t, i) => <li key={i} className="break-words">{t}</li>)}</ul>
+                    <TextList answers={data.other} />
                 </div>
             )}
         </div>

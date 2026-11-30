@@ -279,25 +279,67 @@ export function NoSettings() {
 
 // ── 결과 부품 ──────────────────────────────────────────────────────────────
 
-/** 가로 막대 목록 */
+/** 강조색을 p% 만 섞은 옅은 톤 — 막대·칸 색 농도 */
+export const tint = (p: number) => `color-mix(in srgb, var(--color-accent) ${Math.round(p)}%, transparent)`;
+
+const pct = (n: number, total: number) => Math.round((n / total) * 100);
+
+/**
+ * 가로 막대 목록. 1등 막대만 진한 강조색, 나머지는 옅은 톤, 0표는 막대 없이 흐린 글자.
+ * 컴퓨터는 [라벨 | 막대 | 수 | %] 한 줄, 휴대폰은 라벨·수 아래에 막대.
+ */
 export function Bars({ rows, total }: { rows: { key: string; label: ReactNode; count: number; muted?: boolean }[]; total?: number }) {
-    const max = Math.max(1, ...rows.map((r) => r.count));
+    const max = Math.max(0, ...rows.map((r) => r.count));
     return (
-        <ul className="space-y-1.5">
-            {rows.map((r) => (
-                <li key={r.key} className="text-sm">
-                    <div className="flex justify-between gap-2">
-                        <span className={cn("min-w-0 break-words", r.muted && "text-[var(--color-text-muted)]")}>{r.label}</span>
-                        <span className="shrink-0 tabular-nums">
-                            {r.count}{total ? ` (${Math.round((r.count / total) * 100)}%)` : ""}
+        <ul className="max-w-[720px] space-y-3 sm:space-y-1">
+            {rows.map((r) => {
+                const lead = r.count > 0 && r.count === max, zero = r.count === 0;
+                return (
+                    <li key={r.key} className="grid grid-cols-[minmax(0,1fr)_auto_2.75rem] items-center gap-x-2 gap-y-1 text-sm sm:min-h-8 sm:grid-cols-[minmax(0,11rem)_minmax(0,1fr)_2.5rem_2.75rem] sm:gap-x-3">
+                        <span className={cn("min-w-0 break-words", (r.muted || zero) && "text-[var(--color-text-muted)]", lead && "font-semibold")}>{r.label}</span>
+                        <span aria-hidden className="order-last col-span-3 h-2.5 rounded bg-[var(--color-border-subtle)] sm:order-none sm:col-span-1 sm:h-3">
+                            {!zero && <span className="block h-full rounded"
+                                style={{ width: `${(r.count / max) * 100}%`, background: lead ? "var(--color-accent)" : tint(30) }} />}
                         </span>
-                    </div>
-                    <div className="mt-0.5 h-2 rounded bg-[var(--color-border)]">
-                        <div className="h-2 rounded bg-[var(--color-accent)]" style={{ width: `${(r.count / max) * 100}%` }} />
-                    </div>
-                </li>
-            ))}
+                        <span className={cn("text-right tabular-nums", zero ? "text-[var(--color-text-muted)]" : lead && "font-semibold")}>{r.count}</span>
+                        <span className="text-right tabular-nums text-[var(--color-text-secondary)]">{total && !zero ? `${pct(r.count, total)}%` : ""}</span>
+                    </li>
+                );
+            })}
         </ul>
+    );
+}
+
+/** 결론 한 줄 — "가장 많이 ○○ N명 (P%)", 동점이면 "○○·○○ 동점 N명" */
+export function TopLine({ rows, total, noun = "개", note }: {
+    rows: { name: string; count: number }[]; total?: number; noun?: string; note?: ReactNode;
+}) {
+    const max = Math.max(0, ...rows.map((r) => r.count));
+    const tops = rows.filter((r) => r.count === max).map((r) => r.name);
+    const who = tops.length > 3 ? `${tops.slice(0, 3).join("·")} 외 ${tops.length - 3}${noun}` : tops.join("·");
+    return (
+        <div className="space-y-0.5">
+            {max > 0 && (
+                <p className="flex flex-wrap items-baseline gap-x-2 text-base">
+                    <span className="text-xs text-[var(--color-text-secondary)]">가장 많이</span>
+                    <b className="min-w-0 break-words">{who}</b>
+                    <span className="tabular-nums text-[var(--color-text-secondary)]">
+                        {tops.length > 1 ? `동점 ${max}명` : `${max}명${total ? ` (${pct(max, total)}%)` : ""}`}
+                    </span>
+                </p>
+            )}
+            {note && <p className="text-xs text-[var(--color-text-muted)]">{note}</p>}
+        </div>
+    );
+}
+
+/** "N개 더 보기" 같은 펼치기 버튼 (높이 44px) */
+export function MoreButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+    return (
+        <button type="button" onClick={onClick}
+            className="min-h-[44px] px-1 text-sm font-medium text-[var(--color-accent-hover)] hover:underline">
+            {children}
+        </button>
     );
 }
 

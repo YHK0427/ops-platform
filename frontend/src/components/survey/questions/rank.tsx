@@ -123,31 +123,36 @@ export function Result({ q, data, names }: ResultProps) {
     const no: number[] = [];
     rows.forEach((r, i) => no.push(i > 0 && same(rows[i - 1], r) ? no[i - 1] : i + 1));
     const opt = new Map((q.config.options ?? []).map((o) => [o.id, o.label]));
+    const k = data?.top_n ?? q.config.top_n ?? (q.config.options ?? []).filter((o) => !o.deleted).length;
+    const how = k <= 1 ? "1위만 1점" : k === 2 ? "1위 2점, 2위 1점" : `1위 ${k}점 … ${k}위 1점`;
     return (
-        <div className="overflow-x-auto">
+        <div className="max-w-[720px] space-y-2">
+            <p className="text-xs text-[var(--color-text-secondary)]">점수 = {how}을 더한 값이에요. 같으면 1위 표, 평균 순위 순.</p>
+            <div className="overflow-x-auto">
             <table className="w-full text-sm">
                 <thead>
                     <tr className="text-left text-[var(--color-text-muted)]">
-                        <th className="py-1 pr-2 font-normal">순위</th><th className="pr-2 font-normal">이름</th>
+                        <th className="py-1 pl-2 pr-2 font-normal">순위</th><th className="pr-2 font-normal">이름</th>
                         <th className="pr-2 text-right font-normal">점수</th><th className="pr-2 text-right font-normal">1위 표</th>
-                        <th className="text-right font-normal">평균 순위</th>
+                        <th className="pr-2 text-right font-normal">평균 순위</th>
                     </tr>
                 </thead>
                 <tbody>
                     {rows.map((r, i) => (
-                        <tr key={r.key} className="border-t border-[var(--color-border)]">
-                            <td className="py-1.5 pr-2 tabular-nums">{no[i]}</td>
+                        <tr key={r.key} className={cn("border-t border-[var(--color-border)]", no[i] === 1 && "bg-[var(--color-accent-dim)] font-semibold")}>
+                            <td className={cn("py-2 pl-2 pr-2 tabular-nums", no[i] === 1 && "text-[var(--color-accent-hover)]")}>{no[i]}</td>
                             <td className="pr-2 break-words">
                                 {r.label ?? opt.get(String(r.key)) ?? nm[String(r.key)] ?? r.key}
                                 {r.tie && <span className="ml-1 text-xs text-amber-600">동점</span>}
                             </td>
                             <td className="pr-2 text-right tabular-nums">{r.score}</td>
                             <td className="pr-2 text-right tabular-nums">{r.first}</td>
-                            <td className="text-right tabular-nums">{r.avg.toFixed(1)}</td>
+                            <td className="pr-2 text-right tabular-nums">{r.avg.toFixed(1)}</td>
                         </tr>
                     ))}
                 </tbody>
             </table>
+            </div>
         </div>
     );
 }
