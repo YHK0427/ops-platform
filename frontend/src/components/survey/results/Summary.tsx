@@ -1,10 +1,10 @@
 /* eslint-disable react-refresh/only-export-components -- 컴포넌트와 헬퍼를 한 파일에 둔다 (HMR 경고일 뿐) */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
-import { useSurveyAction } from "@/hooks/useSurveys";
+import { useCanManage, useRestoreQuestion, useSurveyAction } from "@/hooks/useSurveys";
 import { registry } from "@/components/survey/questions/registry";
 import { peopleNames } from "@/components/survey/questions/common";
 import type { QuestionResult, RankRow, Survey, SurveyQuestion, SurveyResults } from "@/types/survey";
@@ -58,6 +58,7 @@ export function useArrowKeys(prev: () => void, next: () => void) {
 /** 응답 수·남은 시간·미응답자 + 알림 보내기 (모바일은 화면 아래 고정 버튼이 대신한다) */
 export function StatsCard({ s, r }: { s: Survey; r: SurveyResults }) {
     const { send, pending } = useRemind(s.id);
+    const manage = useCanManage();
     const [allNon, setAllNon] = useState(false);
     const pct = r.target_count ? Math.min(100, Math.round((r.response_count / r.target_count) * 100)) : 0;
     const non = r.nonrespondents;
@@ -106,7 +107,7 @@ export function StatsCard({ s, r }: { s: Survey; r: SurveyResults }) {
                                     </li>
                                 )}
                             </ul>
-                            {r.status === "OPEN" && (
+                            {manage && r.status === "OPEN" && (
                                 <button type="button" onClick={send} disabled={pending}
                                     className="mt-2 hidden h-10 self-start rounded-xl border border-[var(--color-border)] bg-white px-4 text-sm font-bold hover:bg-[var(--color-hover)] disabled:opacity-50 md:block">
                                     {non.length}명에게 알림 보내기
@@ -216,8 +217,10 @@ function Meta({ q, d }: { q: SurveyQuestion; d?: QuestionResult }) {
 }
 
 /** 질문 하나의 집계 카드 — 고르기는 막대/원형 바꾸기, 같은 팀원 명단은 팀 카드도 */
-export function QuestionCard({ q, r, no, onReward }: {
+export function QuestionCard({ q, r, no, onReward, action }: {
     q: SurveyQuestion; r: SurveyResults;
+    /** 제목 줄 오른쪽 끝 버튼 (지운 질문 "되살리기") */
+    action?: ReactNode;
     /** 화면 번호 — 지운 질문은 없음 */
     no?: number;
     /** 마감한 팀 투표 — 팀 카드 위 "상점 주기" */
@@ -238,6 +241,7 @@ export function QuestionCard({ q, r, no, onReward }: {
                 </h3>
                 <div className="ml-auto flex shrink-0 items-center gap-3">
                     <Meta q={q} d={data} />
+                    {action}
                     {choice && !!data?.n && (
                         <div role="group" aria-label="그림 모양" className="flex rounded-lg bg-[var(--color-muted)] p-0.5 text-xs">
                             {[false, true].map((p) => (
@@ -289,6 +293,8 @@ function useActiveCard(ids: string[]) {
 const goTo = (id: string) => document.getElementById(`q-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
 
 export function Summary({ s, r, onReward }: { s: Survey; r: SurveyResults; onReward?: () => void }) {
+    const restore = useRestoreQuestion(s.id);
+    const canRestore = useCanManage() && !s.deleted_at;
     const qs = questionsOf(s);
     const live = qs.filter((q) => !q.hidden), hidden = qs.filter((q) => q.hidden);
     const active = useActiveCard(live.map((q) => q.id));
@@ -333,7 +339,15 @@ export function Summary({ s, r, onReward }: { s: Survey; r: SurveyResults; onRew
                 {!!hidden.length && (
                     <details className="rounded-2xl border border-dashed border-[var(--color-border)] p-4">
                         <summary className="cursor-pointer text-sm font-semibold text-[var(--color-text-secondary)]">지운 질문 {hidden.length}개 — 답은 보관돼 있어요</summary>
-                        <div className="mt-4 flex flex-col gap-4">{hidden.map((q) => <QuestionCard key={q.id} q={q} r={r} />)}</div>
+                        <div className="mt-4 flex flex-col gap-4">{hidden.map((q) => (
+                            <QuestionCard key={q.id} q={q} r={r} action={canRestore && (
+                                <button type="button" disabled={restore.isPending}
+                                    onClick={() => restore.mutate(q.id, { onSuccess: () => toast.success("질문을 되살렸어요", { description: "편집 화면과 응답 화면에 다시 보여요" }) })}
+                                    className="flex h-9 items-center gap-1 rounded-lg border border-[var(--color-border)] bg-white px-2.5 text-[13px] font-semibold hover:bg-[var(--color-hover)] disabled:opacity-50">
+                                    <RotateCcw className="h-3.5 w-3.5" aria-hidden />되살리기
+                                </button>
+                            )} />
+                        ))}</div>
                     </details>
                 )}
             </div>

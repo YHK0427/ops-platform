@@ -172,6 +172,9 @@ async def block_manage_http(db, cohort_id):
     token = jwt.encode({"sub": user.username, "uid": user.id, "role": "manager", "cohort_id": cohort_id,
                         "exp": int(time.time()) + 600}, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
     h = {"Authorization": f"Bearer {token}"}
+    vh = {"Authorization": "Bearer " + jwt.encode(
+        {"sub": user.username, "uid": user.id, "role": "viewer", "cohort_id": cohort_id, "exp": int(time.time()) + 600},
+        settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)}
     api = "http://localhost:8000/api/v1/surveys/manage"
     survey_id = null_id = None
     try:
@@ -238,6 +241,11 @@ async def block_manage_http(db, cohort_id):
         o = r.json()
         assert o["status"] == "OPEN" and o["snapshot"]["teams"], o
         print(f"  OK  open: OPEN, 팀 {len(o['snapshot']['teams'])}개")
+        aud = set(o["snapshot"]["audience"]["member_ids"])
+        want = {int(t) for t, ms in o["snapshot"]["teams"].items() if aud & set(ms)}  # 대상에서 빠진 팀(1인 팀)은 카드 없음
+        rt = httpx.get(f"{api}/{survey_id}/results", headers=h).json()["teams"]
+        assert {t["id"] for t in rt} == want and all(t["member_count"] for t in rt), rt
+        print("  OK  결과 팀 카드: 대상에 팀원이 있는 팀만")
 
         # 응답이 있으면: 질문 삭제 → needs_ack + affected, 삭제는 휴지통
         qid = "q_extra01"
@@ -267,6 +275,21 @@ async def block_manage_http(db, cohort_id):
         r = put(ver, schema, [{"kind": "question_removed", "ref": qid}])
         assert r.status_code == 200 and r.json()["schema"]["pages"][0]["questions"][-1]["hidden"] is True, r.text
         print("  OK  응답 있을 때 needs_ack(affected=1) -> ack 로 hidden 보존")
+        ver += 1  # 위 ack 저장
+
+        # 결과 "지운 질문" 되살리기 — hidden 풀고 version+1 (열린 편집기 옛 base 저장은 409)
+        assert httpx.post(f"{api}/{survey_id}/questions/{qid}/restore", headers=vh).status_code == 403
+        r = httpx.post(f"{api}/{survey_id}/questions/{qid}/restore", headers=h)
+        assert r.status_code == 200 and r.json()["schema_version"] == ver + 1, r.text
+        assert r.json()["schema"]["pages"][0]["questions"][-1]["hidden"] is False, r.text
+        assert put(ver, schema).status_code == 409  # 옛 base_version — 다시 숨기지 못함
+        assert httpx.post(f"{api}/{survey_id}/questions/{qid}/restore", headers=h).status_code == 404  # 이미 살아 있음
+        ver += 1
+        r = put(ver, schema, [{"kind": "question_removed", "ref": qid}])  # 다시 지워 두기 (아래 흐름 그대로)
+        assert r.status_code == 200, r.text
+        row = next(x for x in httpx.get(api, headers=vh).json() if x["id"] == survey_id)
+        assert row["anonymity"] == "ANON" and row["team_based"] is True and row["response_count"] == 1, row
+        print("  OK  지운 질문 되살리기(viewer 403, version+1, 옛 저장 409), 목록에 방식·익명")
 
         # 멈춘 뒤 마감이 지났으면 새 마감 없이 다시 받기 못 함
         ver += 1  # 위 ack 저장

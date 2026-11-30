@@ -5,6 +5,7 @@ import api from "@/lib/api";
 import memberApi from "@/lib/memberApi";
 import publicApi from "@/lib/publicApi";
 import { ledgerKeys } from "@/hooks/useLedger";
+import { useAuth } from "@/context/AuthContext";
 import type {
     Answers, Blocked, MySurveyList, NeedsAck, PublicLoginRequired, RespondentSurvey, RewardPreview, Survey, SurveyListItem,
     SurveyFileNames, SurveyResponseItem, SurveyResults, SurveySaveBody,
@@ -99,6 +100,22 @@ export function useSurveyAction(id: number, action: SurveyAction) {
         onSuccess: () => qc.invalidateQueries({ queryKey: surveyKeys.all }),
         onError: (e) => toast.error(apiErrorMessage(e)),
     });
+}
+
+/** 결과 "지운 질문" 되살리기 — 서버가 version 을 올려 열린 편집기는 다음 저장에서 새로 불러온다 */
+export function useRestoreQuestion(id: number) {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: async (qid: string) => (await api.post<Survey>(`${M}/${id}/questions/${qid}/restore`)).data,
+        onSuccess: () => qc.invalidateQueries({ queryKey: surveyKeys.all }),
+        onError: (e) => toast.error(apiErrorMessage(e)),
+    });
+}
+
+/** 결과·목록에서 바꾸는 버튼을 보여도 되나 — viewer 는 결과만 본다 (서버도 require_staff 로 막는다) */
+export function useCanManage() {
+    const role = useAuth().user?.role;
+    return role === "admin" || role === "manager";
 }
 
 export function useDeleteSurvey() {

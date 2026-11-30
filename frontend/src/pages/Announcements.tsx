@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { SurveyListPanel } from "@/components/survey/SurveyListPanel";
 import { NewSurveyDialog } from "@/components/survey/NewSurveyDialog";
-import { useManageSurveys } from "@/hooks/useSurveys";
+import { useQueryClient } from "@tanstack/react-query";
+import { apiErrorMessage, surveyKeys, useManageSurveys } from "@/hooks/useSurveys";
 import type { AttachedSurvey, SurveyStatus } from "@/types/survey";
 import api from "@/lib/api";
 import { useMembers } from "@/hooks";
@@ -416,10 +417,13 @@ function AttachedSurveyCard({ s }: { s: AttachedSurvey }) {
     );
 }
 
-/** 공지에 설문 붙이기 — 휴지통 뺀 이 기수 설문 */
-function SurveyAttachPicker({ value, onChange }: { value: number | null; onChange: (id: number | null) => void }) {
+/** 공지에 설문 붙이기 — 휴지통 뺀 이 기수 설문. 작성 중 설문이면 올릴 때 같이 시작할지 묻는다 (명세 7장) */
+function SurveyAttachPicker({ value, onChange, start, setStart }: {
+    value: number | null; onChange: (id: number | null) => void; start: boolean; setStart: (v: boolean) => void;
+}) {
     const { data: surveys = [] } = useManageSurveys();
-    return (
+    const draft = surveys.find((sv) => sv.id === value)?.status === "DRAFT";
+    return (<>
         <label className="flex flex-wrap items-center gap-2 shrink-0">
             <span className="text-sm text-gray-500 shrink-0">설문 붙이기</span>
             <select value={value ?? ""} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}
@@ -432,7 +436,14 @@ function SurveyAttachPicker({ value, onChange }: { value: number | null; onChang
             </select>
             <span className="text-[11px] text-gray-400 basis-full">질문이 1개면 기수원이 공지 안에서 바로 답해요. 대상·마감은 설문 설정을 따라요.</span>
         </label>
-    );
+        {draft && (
+            <label className="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 cursor-pointer shrink-0">
+                <input type="checkbox" checked={start} onChange={(e) => setStart(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 shrink-0 accent-[var(--color-accent)]" />
+                <span>아직 작성 중인 설문이에요. <b>공지를 올릴 때 응답 받기도 같이 시작</b>{start ? "해요" : "하지 않아요 — 기수원에게는 '아직 응답을 받기 전이에요'로 보여요"}.</span>
+            </label>
+        )}
+    </>);
 }
 
 // ── 운영진 댓글 모더레이션 ─────────────────────────────────────────────────────
@@ -614,6 +625,9 @@ function AnnouncementModal({
     const [memberIds, setMemberIds] = useState<number[]>(initial?.target_member_ids || []);
     const [tags, setTags] = useState<string[]>(initial?.tags || []);
     const [surveyId, setSurveyId] = useState<number | null>(initial?.survey_id ?? null);
+    const [startSurvey, setStartSurvey] = useState(true);
+    const { data: surveys = [] } = useManageSurveys();
+    const qc = useQueryClient();
     const [push, setPush] = useState(true);
     const [saving, setSaving] = useState(false);
     const isEdit = !!initial;
@@ -650,6 +664,17 @@ function AnnouncementModal({
         if (!title.trim()) return toast.error("제목을 입력하세요");
         if (target === "select" && memberIds.length === 0) return toast.error("대상 멤버를 선택하세요");
         setSaving(true);
+        // 작성 중 설문을 같이 시작 — 공지보다 먼저 (푸시 받고 들어온 기수원이 바로 답하게). 실패해도 공지는 올린다.
+        let startErr: string | null = null, started = false;
+        if (surveyId !== null && startSurvey && surveys.find((sv) => sv.id === surveyId)?.status === "DRAFT") {
+            try {
+                await api.post(`/surveys/manage/${surveyId}/open`, { push: false });
+                started = true;
+            } catch (e) {
+                startErr = apiErrorMessage(e, "설문을 시작하지 못했어요");
+            }
+            qc.invalidateQueries({ queryKey: surveyKeys.all });
+        }
         try {
             const body = {
                 kind,
@@ -669,10 +694,14 @@ function AnnouncementModal({
                 toast.success(data.pushed ? `${KIND_LABEL[kind]}를 등록하고 푸시를 보냈습니다 🔔` : `${KIND_LABEL[kind]}를 등록했습니다`);
                 clearDraft();
             }
+            if (started) toast.success("설문도 응답 받기를 시작했어요");
+            if (startErr) toast.error("공지는 올렸지만 설문은 시작하지 못했어요", { description: `${startErr}
+설문 탭에서 고친 뒤 시작해주세요.`, duration: 10000 });
             onSaved();
         } catch (e) {
             const msg = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
             toast.error(msg || "저장에 실패했습니다");
+            if (started) toast.info("설문은 응답 받기를 시작했어요");
         } finally {
             setSaving(false);
         }
@@ -731,7 +760,7 @@ function AnnouncementModal({
                     </div>
                     <TagInput tags={tags} setTags={setTags} />
                     <TargetPicker target={target} setTarget={setTarget} memberIds={memberIds} setMemberIds={setMemberIds} />
-                    <SurveyAttachPicker value={surveyId} onChange={setSurveyId} />
+                    <SurveyAttachPicker value={surveyId} onChange={setSurveyId} start={startSurvey} setStart={setStartSurvey} />
                     <label className="flex items-center gap-2 text-sm text-gray-700 cursor-pointer shrink-0">
                         <input type="checkbox" checked={push} onChange={(e) => setPush(e.target.checked)} className="w-4 h-4 accent-[var(--color-accent)]" />
                         {isEdit ? "수정했다고 푸시 알림 보내기" : "작성과 동시에 푸시 알림 보내기"}

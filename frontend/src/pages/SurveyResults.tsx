@@ -9,7 +9,7 @@ import {
     AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import {
-    apiErrorMessage, downloadSurveyExcel, useSurvey, useSurveyAction, useSurveyResponses, useSurveyResults,
+    apiErrorMessage, downloadSurveyExcel, useCanManage, useSurvey, useSurveyAction, useSurveyResponses, useSurveyResults,
 } from "@/hooks/useSurveys";
 import type { Anonymity, SurveyStatus } from "@/types/survey";
 import { StatsCard, Summary, useRemind } from "@/components/survey/results/Summary";
@@ -92,16 +92,17 @@ export default function SurveyResults() {
     const [askClose, setAskClose] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
     const [excelBusy, setExcelBusy] = useState(false);
+    const manage = useCanManage();  // viewer 는 결과만 — 편집·마감·다시 받기·상점·알림·응답 지우기 없음
 
     if (sErr || rErr) return <div className="p-10 text-center text-sm text-[var(--color-text-muted)]">{apiErrorMessage(sErr ?? rErr, "설문을 불러오지 못했어요")}</div>;
     if (!s || !r) return <div className="p-10 text-center text-sm text-[var(--color-text-muted)]">불러오는 중…</div>;
 
     const trashed = !!s.deleted_at;
-    const canClose = !trashed && (r.status === "OPEN" || r.status === "PAUSED");
-    const canReward = !trashed && r.status === "CLOSED";
+    const canClose = manage && !trashed && (r.status === "OPEN" || r.status === "PAUSED");
+    const canReward = manage && !trashed && r.status === "CLOSED";
     const non = r.target_count ? r.nonrespondents.length : 0;
     // 모바일 아래 고정 주 버튼 — 받는 중: 알림 / 마감: 상점 주기
-    const bar = canReward ? "reward" : r.status === "OPEN" && non > 0 ? "remind" : null;
+    const bar = canReward ? "reward" : manage && r.status === "OPEN" && non > 0 ? "remind" : null;
     const excel = async () => {
         setMenuOpen(false);
         if (excelBusy) return;
@@ -135,16 +136,18 @@ export default function SurveyResults() {
                         {canClose && <button type="button" onClick={() => setAskClose(true)} className={btn}>지금 마감</button>}
                         {canReward && <Link to={`/surveys/${id}/edit`} className={btn}>다시 받기</Link>}
                         {canReward && <button type="button" onClick={() => setRewardOpen(true)} className={cn(primary, "h-10")}>상점 주기</button>}
-                        <span className="mx-1 h-6 w-px bg-[var(--color-border)]" aria-hidden />
+                        {manage && <span className="mx-1 h-6 w-px bg-[var(--color-border)]" aria-hidden />}
                     </div>
-                    <div role="tablist" aria-label="보기" className="mx-auto flex rounded-lg bg-[var(--color-muted)] p-1 md:mx-0">
-                        <Link to={`/surveys/${id}/edit`} role="tab" aria-selected={false}
-                            className="flex h-9 items-center rounded-md px-3.5 text-sm text-[var(--color-text-secondary)]">편집</Link>
-                        <span role="tab" aria-selected className="flex h-9 items-center rounded-md bg-white px-3.5 text-sm font-bold shadow-sm">결과</span>
-                    </div>
+                    {manage ? (
+                        <div role="tablist" aria-label="보기" className="mx-auto flex rounded-lg bg-[var(--color-muted)] p-1 md:mx-0">
+                            <Link to={`/surveys/${id}/edit`} role="tab" aria-selected={false}
+                                className="flex h-9 items-center rounded-md px-3.5 text-sm text-[var(--color-text-secondary)]">편집</Link>
+                            <span role="tab" aria-selected className="flex h-9 items-center rounded-md bg-white px-3.5 text-sm font-bold shadow-sm">결과</span>
+                        </div>
+                    ) : <span className="mx-auto text-sm font-bold md:hidden">결과</span>}
                     <Popover open={menuOpen} onOpenChange={setMenuOpen}>
                         <PopoverTrigger asChild>
-                            <button type="button" aria-label="더보기 — 엑셀로 받기, 마감"
+                            <button type="button" aria-label={canClose ? "더보기 — 엑셀로 받기, 마감" : "더보기 — 엑셀로 받기"}
                                 className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg hover:bg-[var(--color-hover)] md:hidden">
                                 <MoreHorizontal className="h-5 w-5" />
                             </button>

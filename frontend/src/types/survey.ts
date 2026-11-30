@@ -161,6 +161,9 @@ export interface SurveyListItem {
     closes_at: string | null;
     created_at: string;
     deleted_at: string | null;
+    anonymity: Anonymity;
+    /** 같은 팀원 질문이 있는 팀별 설문 */
+    team_based: boolean;
     response_count: number;
     target_count: number | null;
 }

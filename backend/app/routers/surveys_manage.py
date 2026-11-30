@@ -243,7 +243,8 @@ async def _check_counts(db, survey, snap) -> tuple[list[str], list[str]]:
                    if len([m for m in ms if m not in ex]) - excl_self < 1]
             if bad:
                 names = dict((await db.execute(select(Team.id, Team.name).where(Team.id.in_([int(t) for t in bad])))).all())
-                warnings.append(f"'{name}': 고를 수 있는 팀원이 없는 팀 — " + ", ".join(names.get(int(t), t) for t in bad))
+                warnings.append(f"'{name}': 고를 수 있는 팀원이 없는 팀 — " + ", ".join(names.get(int(t), t) for t in bad)
+                                + " (응답 대상에서 빠져요)")
         elif isinstance(n, int) and len(cands) < n + (excl_self if cfg.get("count_mode", "EXACT") != "MAX" else 0):
             errs.append(f"'{name}': 후보가 {len(cands)}명뿐이라 {n}명을 고를 수 없어요.")
     return warnings, errs
@@ -344,6 +345,7 @@ async def list_surveys(status: Optional[str] = None, db: AsyncSession = Depends(
         aud = (r.snapshot or {}).get("audience") or {}
         out.append({"id": r.id, "title": r.title, "status": r.status, "opens_at": r.opens_at, "closes_at": r.closes_at,
                     "created_at": r.created_at, "deleted_at": r.deleted_at,
+                    "anonymity": r.anonymity, "team_based": r.team_session_id is not None,
                     "response_count": counts.get(r.id, 0),
                     "target_count": (len(aud.get("member_ids", [])) + len(aud.get("user_ids", []))) if aud else None})
     return json.loads(json.dumps(out, default=str))
@@ -475,6 +477,34 @@ async def save_survey(sid: int, body: SurveySave, request: Request, db: AsyncSes
         except Exception:  # 알림 실패가 저장을 되돌리면 안 된다
             out["notified"] = 0
     return out
+
+
+@router.post("/{sid}/questions/{qid}/restore")
+async def restore_question(sid: int, qid: str, db: AsyncSession = Depends(get_db),
+                           cohort_id: int = Depends(get_current_cohort_id), _=Depends(require_staff)):
+    """결과 "지운 질문" 되살리기 — hidden 만 푼다 (답은 원래 보관돼 있다). 저장과 같이 행 잠금 + schema_version+1 이라
+    열려 있던 편집기는 다음 저장에서 409(새로 불러오기)를 받고, 옛 schema 로 다시 숨기지 못한다."""
+    s = await _get(db, cohort_id, sid, for_update=True)
+    _trashed(s)
+    schema = copy.deepcopy(s.schema or {})
+    q = next((q for _, q in iter_questions(schema) if q.get("id") == qid), None)
+    if q is None or not q.get("hidden"):
+        raise HTTPException(404, "되살릴 지운 질문이 없어요")
+    known = set((s.snapshot or {}).get("candidates") or {}) if s.snapshot is not None else {
+        x["id"] for _, x in iter_questions(schema)}
+    q["hidden"] = False
+    s.schema, s.schema_version = schema, s.schema_version + 1
+    if s.status != "DRAFT":  # save_survey 와 같은 검사 — 응답자 화면이 깨지지 않게
+        errs = await _validate_open(db, s, title=False, only={qid} - known)
+        if not errs and s.snapshot is not None:
+            await refresh_snapshot_of(db, s, await _resp_count(db, sid))
+            errs = (await _check_counts(db, s, s.snapshot))[1]
+        if errs:
+            await db.rollback()
+            return _conflict({"detail": errs, "errors": errs}, 422)
+    await db.commit()
+    await db.refresh(s)
+    return _out(s)
 
 
 def _labels(schema) -> dict:
@@ -720,8 +750,11 @@ async def results(sid: int, db: AsyncSession = Depends(get_db), cohort_id: int =
     aud = snap.get("audience") or {}
     tids = [int(t) for t in (snap.get("teams") or {})]
     tname = dict((await db.execute(select(Team.id, Team.name).where(Team.id.in_(tids)))).all()) if tids else {}
-    teams = [{"id": int(t), "name": tname.get(int(t), t), "member_count": len(ms),
+    in_aud = set(aud.get("member_ids") or [])
+    teams = [{"id": int(t), "name": tname.get(int(t), t), "member_count": len(in_aud.intersection(ms)),
               "response_count": sum(1 for r in rows if r.team_id == int(t))} for t, ms in (snap.get("teams") or {}).items()]
+    # 고를 팀원이 없어 대상에서 빠진 팀(1인 팀 등)은 "0/1" 카드로 보이지 않게 — 이미 받은 응답이 있으면 남긴다
+    teams = [t for t in teams if t["member_count"] or t["response_count"]]
     return json.loads(json.dumps({
         "status": s.status, "anonymity": s.anonymity, "closes_at": s.closes_at,
         "response_count": len(rows), "target_count": len(aud.get("member_ids", [])) + len(aud.get("user_ids", [])),

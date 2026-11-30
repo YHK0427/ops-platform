@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, Download, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
-import { downloadSurveyFile, useDeleteResponse } from "@/hooks/useSurveys";
+import { downloadSurveyFile, useCanManage, useDeleteResponse } from "@/hooks/useSurveys";
 import { peopleNames, type ResultProps } from "@/components/survey/questions/common";
 import { matchName } from "@/components/survey/questions/people";
 import type { AnswerValue, Survey, SurveyFileNames, SurveyQuestion, SurveyResponseItem } from "@/types/survey";
@@ -94,6 +94,7 @@ const KIND_LABEL: Record<Kind, string> = { ALL: "전체", MEMBER: "기수원", U
 
 export function PerPerson({ s, items, names, anon, files }: { s: Survey; items: SurveyResponseItem[]; names: Names; anon: boolean; files: SurveyFileNames }) {
     const del = useDeleteResponse(s.id);
+    const manage = useCanManage();
     const [query, setQuery] = useState("");
     const [kind, setKind] = useState<Kind>("ALL");
     const [pickedId, setPickedId] = useState<string | null>(null);
@@ -178,12 +179,12 @@ export function PerPerson({ s, items, names, anon, files }: { s: Survey; items: 
                             </div>
                         );
                     })}
-                    <div className="flex justify-end border-t border-[var(--color-border)] pt-3.5">
+                    {manage && <div className="flex justify-end border-t border-[var(--color-border)] pt-3.5">
                         <button type="button" onClick={remove} disabled={del.isPending}
                             className="h-11 rounded-xl border border-[var(--color-border)] px-3.5 text-[13px] hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50 md:h-10">
                             이 응답 지우기
                         </button>
-                    </div>
+                    </div>}
                     {anon && <p className="text-xs text-[var(--color-text-secondary)]">
                         익명 설문이라 이름·제출 시각 없이 "응답 1, 응답 2…"와 날짜만 보여요.
                     </p>}
