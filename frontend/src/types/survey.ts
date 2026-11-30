@@ -18,6 +18,8 @@ export type CountMode = "EXACT" | "MAX" | "MIN";
 export interface PeopleConfig {
     source: PeopleSourceKind;
     session_id?: number | null;
+    /** 같은 팀원 — 세션 대신 팀빌딩 보드의 조 배정으로 (세션이 아직 없을 때) */
+    board_id?: number | null;
     pick_ids?: number[];
     exclude_ids?: number[];
     exclude_self?: boolean;

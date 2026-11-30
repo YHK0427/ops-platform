@@ -3,6 +3,8 @@ import { useMemo, useState } from "react";
 import { Check, Minus, Plus, X } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useMembers } from "@/hooks/useMembers";
+import { useQuery } from "@tanstack/react-query";
+import api from "@/lib/api";
 import { useSessions } from "@/hooks/useSessions";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -15,7 +17,7 @@ import {
 export const SOURCE_LABELS: [PeopleSourceKind, string][] = [
     ["COHORT", "기수 전체"],
     ["ATTENDEES", "세션 출석자"],
-    ["SAME_TEAM", "같은 팀원 (세션 고르기)"],
+    ["SAME_TEAM", "같은 팀원 (세션·팀빌딩)"],
     ["STAFF", "운영진"],
     ["PICK", "직접 고른 사람"],
 ];
@@ -73,14 +75,23 @@ export function MemberChecklist({ checked, onToggle, onAll, label }: {
 
 const md = (d: string) => { const [, m, day] = d.split("-"); return `${Number(m)}/${Number(day)}`; };
 
+interface BoardLite { id: number; name: string; data: { assignment?: Record<string, unknown> } }
+/** 보드에서 조에 들어간 기수원 수 (운영진 "u…"·대기 "pool" 제외 — 서버 board_teams 와 같은 기준) */
+const assignedCount = (d: BoardLite["data"]) =>
+    Object.entries(d?.assignment ?? {}).filter(([k, v]) => /^m\d+$/.test(k) && typeof v === "number" && v >= 1).length;
+
 /** 사람 명단 설정 편집 — 사람 고르기와 순위 매기기(사람)가 같이 쓴다. "[명단] 중에서 [정확히] [− 2 +]명 고르기" */
 export function PeopleConfigEditor({ cfg, onChange, withCount = true }: {
     cfg: PeopleConfig; onChange: (patch: Partial<PeopleConfig>) => void; withCount?: boolean;
 }) {
     const { data: sessions = [] } = useSessions();
+    // 같은 팀원 — 팀빌딩 보드도 고를 수 있게 (세션을 아직 안 만들었을 때)
+    const { data: boards = [] } = useQuery<BoardLite[]>({
+        queryKey: ["tb-boards"], enabled: cfg.source === "SAME_TEAM",
+        queryFn: async () => (await api.get("/team-building/boards")).data,
+    });
     const { data: members = [], isSuccess: membersReady } = useMembers();
     const [showExclude, setShowExclude] = useState(false);
-    const needSession = cfg.source === "ATTENDEES" || cfg.source === "SAME_TEAM";
     const sessOpts = sessions.filter((s) => cfg.source !== "SAME_TEAM" || s.type === "TEAM")
         .sort((a, b) => b.date.localeCompare(a.date));
     const exclude = new Set(cfg.exclude_ids ?? []);
@@ -97,7 +108,7 @@ export function PeopleConfigEditor({ cfg, onChange, withCount = true }: {
                     onChange={(e) => {
                         const source = e.target.value as PeopleSourceKind;
                         const keepSession = source === "ATTENDEES" || source === "SAME_TEAM";
-                        onChange({ source, session_id: keepSession ? cfg.session_id ?? null : null });
+                        onChange({ source, session_id: keepSession ? cfg.session_id ?? null : null, board_id: source === "SAME_TEAM" ? cfg.board_id ?? null : null });
                     }}>
                     {SOURCE_LABELS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                 </select>
@@ -113,20 +124,45 @@ export function PeopleConfigEditor({ cfg, onChange, withCount = true }: {
                     </>
                 )}
             </div>
-            {needSession && (
+            {cfg.source === "SAME_TEAM" && (
                 <label className="flex flex-wrap items-center gap-2 text-base sm:text-sm">
-                    <span>{cfg.source === "SAME_TEAM" ? "팀을 가져올 세션" : "출석을 볼 세션"}</span>
+                    <span>팀을 가져올 곳</span>
+                    <select aria-label="팀을 가져올 곳" value={cfg.board_id ? `b:${cfg.board_id}` : cfg.session_id ? `s:${cfg.session_id}` : ""}
+                        className={cn(selCls, "min-w-0 max-w-full font-normal", !cfg.board_id && !cfg.session_id && "border-amber-400")}
+                        onChange={(e) => {
+                            const [k, id] = e.target.value.split(":");
+                            onChange({ session_id: k === "s" ? Number(id) : null, board_id: k === "b" ? Number(id) : null });
+                        }}>
+                        <option value="">세션이나 팀빌딩을 고르세요</option>
+                        {!!sessOpts.length && (
+                            <optgroup label="세션 팀">
+                                {sessOpts.map((s) => <option key={s.id} value={`s:${s.id}`}>{s.title} · {md(s.date)}</option>)}
+                            </optgroup>
+                        )}
+                        {!!boards.length && (
+                            <optgroup label="팀빌딩 (세션 만들기 전)">
+                                {boards.map((b) => <option key={b.id} value={`b:${b.id}`}>{b.name} · {assignedCount(b.data)}명 배정</option>)}
+                            </optgroup>
+                        )}
+                    </select>
+                    {!sessOpts.length && !boards.length && <span className="text-sm text-amber-700">팀 세션도 팀빌딩도 아직 없어요</span>}
+                </label>
+            )}
+            {cfg.source === "ATTENDEES" && (
+                <label className="flex flex-wrap items-center gap-2 text-base sm:text-sm">
+                    <span>출석을 볼 세션</span>
                     <select value={cfg.session_id ?? ""} className={cn(selCls, "min-w-0 max-w-full font-normal", !cfg.session_id && "border-amber-400")}
                         onChange={(e) => onChange({ session_id: e.target.value ? Number(e.target.value) : null })}>
                         <option value="">세션을 고르세요</option>
                         {sessOpts.map((s) => <option key={s.id} value={s.id}>{s.title} · {md(s.date)}</option>)}
                     </select>
-                    {!sessOpts.length && <span className="text-sm text-amber-700">{cfg.source === "SAME_TEAM" ? "팀 세션이 아직 없어요" : "세션이 아직 없어요"}</span>}
+                    {!sessOpts.length && <span className="text-sm text-amber-700">세션이 아직 없어요</span>}
                 </label>
             )}
             {cfg.source === "SAME_TEAM" && (
                 <p className="rounded-md bg-violet-50 px-3 py-2 text-sm text-violet-800">
                     팀별 설문이 돼요. 응답자는 자기 팀원 중에서만 고르고, 결과도 팀마다 따로 나와요.
+                    {cfg.board_id ? " 팀빌딩 조 배정은 응답 받기를 시작할 때 고정돼요 (배정 안 된 사람은 대상에서 빠져요)." : ""}
                 </p>
             )}
             {cfg.source === "PICK" && (

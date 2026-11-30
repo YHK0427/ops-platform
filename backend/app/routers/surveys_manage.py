@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.deps import get_current_cohort_id, get_db, require_staff, require_staff_or_viewer, resolve_current_user_row
 from app.models import (Announcement, Ledger, Member, PushSubscription, Session, Survey, SurveyFile, SurveyParticipation,
-                        SurveyResponse, SurveyReward, Team, User)
+                        SurveyResponse, SurveyReward, Team, TeamBuildingBoard, User)
 from app.schemas.survey import SurveyCreate, SurveyOut, SurveySave, SurveySettings
 from app.services.merit import apply_merit, revert_ledger
 from app.services.survey_diff import apply_acks, classify
@@ -32,7 +32,7 @@ from app.services.survey_guard import reset_survey_counters
 from app.services.survey_identity import anon_key, kst_midnight
 from app.services.survey_results import aggregate, reward_preview
 from app.services.survey_presets import PRESETS
-from app.services.survey_roster import build_snapshot
+from app.services.survey_roster import board_teams, build_snapshot, team_names
 from app.services.survey_schema import iter_questions, validate_schema
 
 router = APIRouter(prefix="/surveys/manage", tags=["surveys-manage"])
@@ -88,6 +88,13 @@ async def _get(db, cohort_id, sid, *, for_update=False) -> Survey:
 async def _resp_count(db, sid) -> int:
     return (await db.execute(select(func.count()).select_from(SurveyResponse)
                              .where(SurveyResponse.survey_id == sid))).scalar() or 0
+
+
+def _team_based(s) -> bool:
+    """같은 팀원 질문이 있는 팀별 설문 (세션이든 팀빌딩 보드든)."""
+    return bool((s.snapshot or {}).get("teams")) or any(
+        ((q.get("config") or {}) if q.get("type") == "people" else ((q.get("config") or {}).get("people_source") or {})).get("source") == "SAME_TEAM"
+        for _, q in iter_questions(s.schema or {}))
 
 
 def _same_team_sid(schema):
@@ -207,7 +214,14 @@ async def _validate_open(db, survey, *, title=True, only=None) -> list[str]:
         if only is not None and q["id"] not in only:
             continue
         src, sid, name = cfg.get("source"), cfg.get("session_id"), q.get("title") or q.get("id")
-        if src == "SAME_TEAM":
+        if src == "SAME_TEAM" and cfg.get("board_id"):  # 세션 대신 팀빌딩 보드
+            data = (await db.execute(select(TeamBuildingBoard.data).where(
+                TeamBuildingBoard.id == cfg["board_id"], TeamBuildingBoard.cohort_id == survey.cohort_id))).scalar()
+            if data is None:
+                errs.append(f"'{name}': 팀빌딩 보드를 찾을 수 없어요.")
+            elif not board_teams(data):
+                errs.append(f"'{name}': 팀빌딩 보드에 아직 조 배정이 없어요.")
+        elif src == "SAME_TEAM":
             sid = sid or survey.team_session_id
             if not sid:
                 errs.append(f"'{name}': 같은 팀원 질문에 세션을 골라주세요.")
@@ -261,7 +275,7 @@ async def _check_counts(db, survey, snap) -> tuple[list[str], list[str]]:
             bad = [t for t, ms in (snap.get("teams") or {}).items()
                    if len([m for m in ms if m not in ex]) - excl_self < 1]
             if bad:
-                names = dict((await db.execute(select(Team.id, Team.name).where(Team.id.in_([int(t) for t in bad])))).all())
+                names = await team_names(db, bad)
                 warnings.append(f"'{name}': 고를 수 있는 팀원이 없는 팀 — " + ", ".join(names.get(int(t), t) for t in bad)
                                 + " (응답 대상에서 빠져요)")
         elif isinstance(n, int) and len(cands) < n + (excl := excl_self if cfg.get("count_mode", "EXACT") != "MAX" else 0):
@@ -373,7 +387,7 @@ async def list_surveys(status: Optional[str] = None, db: AsyncSession = Depends(
         aud = (r.snapshot or {}).get("audience") or {}
         out.append({"id": r.id, "title": r.title, "status": r.status, "opens_at": r.opens_at, "closes_at": r.closes_at,
                     "created_at": r.created_at, "deleted_at": r.deleted_at,
-                    "anonymity": r.anonymity, "team_based": r.team_session_id is not None,
+                    "anonymity": r.anonymity, "team_based": _team_based(r),
                     "response_count": counts.get(r.id, 0),
                     "target_count": (len(aud.get("member_ids", [])) + len(aud.get("user_ids", []))) if aud else None})
     return json.loads(json.dumps(out, default=str))
@@ -450,6 +464,12 @@ async def save_survey(sid: int, body: SurveySave, request: Request, db: AsyncSes
     if new_set["audience"] == "ANYONE" and next(_people_cfgs(new_schema), None):
         raise HTTPException(400, "기수원 이름이 밖에 보여서 로그인한 사람만 받을 수 있어요")
     _trashed(s)
+    for _, q in iter_questions(new_schema):  # 다른 기수 팀빌딩 보드는 못 쓴다
+        src = (q.get("config") or {}) if q.get("type") == "people" else ((q.get("config") or {}).get("people_source") or {})
+        bid = src.get("board_id") if isinstance(src, dict) else None
+        if bid and not (await db.execute(select(TeamBuildingBoard.id).where(
+                TeamBuildingBoard.id == bid, TeamBuildingBoard.cohort_id == cohort_id))).first():
+            raise HTTPException(400, "다른 기수의 팀빌딩 보드는 쓸 수 없어요")
     if new_set["team_session_id"] and not (await db.execute(select(Session.id).where(
             Session.id == new_set["team_session_id"], Session.cohort_id == cohort_id))).first():
         raise HTTPException(400, "다른 기수의 세션은 쓸 수 없어요")
@@ -786,8 +806,7 @@ async def results(sid: int, db: AsyncSession = Depends(get_db), cohort_id: int =
     mn, un = await _names(db, cohort_id, rows, with_respondents=False)
     snap = s.snapshot or {}
     aud = snap.get("audience") or {}
-    tids = [int(t) for t in (snap.get("teams") or {})]
-    tname = dict((await db.execute(select(Team.id, Team.name).where(Team.id.in_(tids)))).all()) if tids else {}
+    tname = await team_names(db, snap.get("teams") or {})
     in_aud = set(aud.get("member_ids") or [])
     teams = [{"id": int(t), "name": tname.get(int(t), t), "member_count": len(in_aud.intersection(ms)),
               "response_count": sum(1 for r in rows if r.team_id == int(t))} for t, ms in (snap.get("teams") or {}).items()]
@@ -909,8 +928,7 @@ async def export_xlsx(sid: int, db: AsyncSession = Depends(get_db), cohort_id: i
     rows = await _responses(db, sid, by_time=s.anonymity == "NAMED")  # 엑셀도 제출 순서
     named = s.anonymity == "NAMED"
     mn, un = await _names(db, cohort_id, rows, with_respondents=named)
-    tids = {r.team_id for r in rows if r.team_id is not None} | {int(t) for t in ((s.snapshot or {}).get("teams") or {})}
-    tname = dict((await db.execute(select(Team.id, Team.name).where(Team.id.in_(tids)))).all()) if tids else {}
+    tname = await team_names(db, {r.team_id for r in rows} | {int(t) for t in ((s.snapshot or {}).get("teams") or {})})
     wb = build_workbook(
         title=s.title, schema=s.schema or {}, anonymity=s.anonymity, mn=mn, un=un, team_names=tname,
         exported_at=datetime.now(_KST).replace(tzinfo=None),
