@@ -117,7 +117,7 @@ export function answerText(q: SurveyQuestion, v: AnswerValue | undefined, cands:
     if ("ids" in v) return v.ids.map(who).filter(Boolean).join(", ");
     if ("order" in v) return v.order.map((k, i) => `${i + 1}. ${typeof k === "number" ? who(k) : opt(k)}`).join("  ");
     if ("value" in v) return q.type === "stars" ? `별 ${v.value}개` : `${v.value}점`;
-    if ("date" in v) return v.date;
+    if ("date" in v) return q.config.with_year === false ? v.date.slice(5).split("-").map(Number).join("/") : v.date;
     if ("time" in v) return v.time;
     if ("rows" in v) {
         const col = (id: string) => q.config.cols?.find((c) => c.id === id)?.label ?? "";

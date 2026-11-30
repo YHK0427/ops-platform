@@ -16,6 +16,17 @@ def _people_cfg(q):
     return None
 
 
+def no_year(q):
+    """날짜 질문의 '연도도 받기'를 끈 경우 — 저장은 YYYY-MM-DD 지만 보여줄 땐 월·일만."""
+    return (q.get("config") or {}).get("with_year") is False
+
+
+def month_day(s):
+    """'2026-12-19' / '12-19' → '12/19'"""
+    m, d = s[-5:].split("-")
+    return f"{int(m)}/{int(d)}"
+
+
 def _vals(responses, qid):
     return [v for r in responses if (v := (r.get("answers") or {}).get(qid))]
 
@@ -87,7 +98,9 @@ def _one(q, responses):
     elif t in ("short", "long", "name"):
         out["answers"] = [v["text"] for v in vals if v.get("text")]
     elif t in ("date", "time"):
-        out["counts"] = dict(sorted(Counter(v[t] for v in vals if v.get(t)).items()))
+        # 연도 안 받는 날짜는 저장된 연도(올해·윤년 보정)를 버리고 월-일로 묶는다
+        key = (lambda s: s[5:]) if t == "date" and no_year(q) else (lambda s: s)
+        out["counts"] = dict(sorted(Counter(key(v[t]) for v in vals if v.get(t)).items()))
     elif t == "grid":
         g = {}
         for v in vals:
@@ -187,6 +200,8 @@ def answer_text(q: dict, a: dict | None, mnames: dict, unames: dict) -> str:
         return a.get("text", "")
     if t in ("scale", "stars"):
         return str(a.get("value", ""))
+    if t == "date" and no_year(q) and a.get("date"):
+        return month_day(a["date"])
     if t in ("date", "time"):
         return a.get(t, "")
     if t == "grid":

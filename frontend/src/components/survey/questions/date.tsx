@@ -72,6 +72,8 @@ const WEEK = "일월화수목금토";
 
 /** "2026-12-19" → "12/19 (토)" — 올해가 아니면 앞에 연도 */
 export function fmtDate(k: string) {
+    const noYear = /^(\d{2})-(\d{2})$/.exec(k);
+    if (noYear) return `${Number(noYear[1])}/${Number(noYear[2])}`; // 연도 안 받는 날짜 ("12-19")
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(k);
     if (!m) return k;
     const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];

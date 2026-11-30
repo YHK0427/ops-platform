@@ -8,7 +8,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from app.services.survey_results import aggregate, answer_text, safe_cell
+from app.services.survey_results import aggregate, answer_text, month_day, no_year, safe_cell
 from app.services.survey_schema import iter_questions
 
 KIND = {"MEMBER": "기수원", "USER": "운영진", "GUEST": "계정 없음"}
@@ -34,7 +34,7 @@ def _cell(q, a, mn, un):
     """응답 시트 한 칸 — 점수·별점은 숫자, 날짜는 날짜 칸 (엑셀에서 바로 평균·정렬), 나머지는 글자."""
     if a and q["type"] in ("scale", "stars") and isinstance(a.get("value"), int):
         return a["value"]
-    if a and q["type"] == "date" and a.get("date"):
+    if a and q["type"] == "date" and a.get("date") and not no_year(q):
         try:
             return date.fromisoformat(a["date"])
         except ValueError:
@@ -100,7 +100,8 @@ def _summary(ws, schema, responses, mn, un, team_names):
             ws.append(["평균", d["avg"]])
             table(["점수", "수", "비율"], [[k, d["dist"].get(str(k), 0), pct(d["dist"].get(str(k), 0))] for k in range(lo, hi + 1)])
         elif t in ("date", "time"):
-            table(["날짜" if t == "date" else "시각", "수", "비율"], [[k, c, pct(c)] for k, c in d["counts"].items()])
+            show = month_day if t == "date" and no_year(q) else str
+            table(["날짜" if t == "date" else "시각", "수", "비율"], [[show(k), c, pct(c)] for k, c in d["counts"].items()])
         elif t == "grid":
             def ids(key):
                 return [(x["id"], x.get("label", x["id"])) if isinstance(x, dict) else (x, x) for x in cfg.get(key) or []]

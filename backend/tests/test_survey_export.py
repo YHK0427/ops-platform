@@ -58,3 +58,14 @@ def test_control_characters_do_not_break_export():
     w.save(io.BytesIO())
     col = [c.value for c in w["응답"]["G"]][1:]
     assert col == ["벨소리", "'=1+1"]  # 제어 문자를 지운 뒤에도 수식은 막는다
+
+
+def test_date_without_year_shows_month_day():
+    schema = {"pages": [{"id": "p_1aa", "next": {"type": "next"}, "questions": [
+        {"id": "q_bd", "type": "date", "title": "생일", "config": {"with_year": False}}]}]}
+    rows = [{"name": "가", "kind": "MEMBER", "team_id": None, "submitted_at": None, "answers": {"q_bd": {"date": "2026-12-19"}}},
+            {"name": "나", "kind": "MEMBER", "team_id": None, "submitted_at": None, "answers": {"q_bd": {"date": "2024-12-19"}}}]
+    w = build_workbook(title="t", schema=schema, anonymity="NAMED", rows=rows, mn={}, un={}, team_names={},
+                       exported_at=datetime(2026, 11, 30))
+    assert [c.value for c in w["응답"][2]][-1] == "12/19"
+    assert ["12/19", 2] in [[c.value for c in r][:2] for r in w["요약"].iter_rows()]  # 연도 달라도 같은 날로 묶임
