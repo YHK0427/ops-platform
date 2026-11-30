@@ -94,7 +94,7 @@ function isEmpty(v?: AnswerValue): boolean {
     if ("ids" in v) return !v.ids.length;
     if ("order" in v) return !v.order.length;
     if ("file_ids" in v) return !v.file_ids.length;
-    if ("rows" in v) return !Object.keys(v.rows).length;
+    if ("rows" in v) return !Object.values(v.rows).some((c) => c?.length); // 서버처럼 빈 행은 안 친다
     return false;
 }
 
@@ -123,26 +123,90 @@ export function answerText(q: SurveyQuestion, v: AnswerValue | undefined, cands:
 
 const REQUIRED = "필수 문항이에요";
 
-/** 이 페이지에서 다음으로 넘기기 전에 볼 것 — 필수, 사람 수. 나머지 검사는 서버가 422 로 알려준다. */
 /** 사람 수 규칙 — 서버 _check_count 와 같게: 방식·인원이 둘 다 있어야 검사 (없으면 제한 없음) */
 function countRule(cfg: SurveyQuestion["config"]): { mode: "EXACT" | "MAX" | "MIN"; n: number } | null {
     return cfg.count_mode && typeof cfg.count === "number" ? { mode: cfg.count_mode, n: cfg.count } : null;
 }
 
-function pageErrors(qs: SurveyQuestion[], answers: Answers): Record<string, string> {
+function pageErrors(qs: SurveyQuestion[], answers: Answers, cands: Record<string, Candidate[]> = {}): Record<string, string> {
     const out: Record<string, string> = {};
     for (const q of qs) {
         if (q.type === "info") continue;
         const v = answers[q.id];
         if (isEmpty(v)) {
             if (q.required) out[q.id] = REQUIRED;
-        } else if (q.type === "people" && v && "ids" in v) {
-            const r = countRule(q.config);
-            if (r?.mode === "EXACT" && v.ids.length !== r.n) out[q.id] = `${r.n}명을 골라주세요`;
-            if (r?.mode === "MIN" && v.ids.length < r.n) out[q.id] = `${r.n}명 이상 골라주세요`;
+            continue;
         }
+        const err = answerError(q, v!, cands[q.id] ?? []);
+        if (err) out[q.id] = err;
     }
     return out;
+}
+
+const PHONE = /^01\d-?\d{3,4}-?\d{4}$/;
+const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+const DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/; // 파이썬 float() 이 받는 10진수 (inf·nan·0x 제외)
+const range = (lo?: number | null, hi?: number | null) =>
+    lo != null && hi != null ? `${lo}~${hi}` : lo != null ? `${lo} 이상` : `${hi} 이하`;
+
+/**
+ * 비어 있지 않은 답의 형식 오류 — 서버 services/survey_answers.py _clean_one 과 같은 규칙·같은 문구.
+ * 여기서 놓치면 마지막 페이지 제출 때 서버 422 로 앞 페이지로 되돌아간다.
+ */
+export function answerError(q: SurveyQuestion, v: AnswerValue, cands: Candidate[]): string | null {
+    const c = q.config;
+    if ("text" in v) {
+        const t = v.text.trim();
+        const { kind, min: lo, max: hi, pattern } = c.validate ?? {};
+        if (kind === "phone" && !PHONE.test(t)) return "전화번호 형식이 올바르지 않습니다.";
+        if (kind === "email" && !EMAIL.test(t)) return "이메일 형식이 올바르지 않습니다.";
+        if (kind === "number") {
+            if (!DECIMAL.test(t) || !Number.isFinite(Number(t))) return "숫자를 입력해주세요.";
+            const n = Number(t);
+            if ((lo != null && n < lo) || (hi != null && n > hi)) return `${range(lo, hi)} 범위의 숫자를 입력해주세요.`;
+        } else if ((lo != null && t.length < lo) || (hi != null && t.length > hi)) {
+            return `${range(lo, hi)}자로 입력해주세요.`;
+        }
+        if (pattern) {
+            try { if (!new RegExp(pattern).test(t)) return "입력 형식이 올바르지 않습니다."; } catch { /* 서버가 판단 */ }
+        }
+        return null;
+    }
+    if ("options" in v) {
+        const n = v.options.length + (v.other?.trim() ? 1 : 0);
+        if (c.exact != null && n !== c.exact) return `정확히 ${c.exact}개를 선택해주세요.`;
+        if (c.min != null && n < c.min) return `최소 ${c.min}개를 선택해주세요.`;
+        if (c.max != null && n > c.max) return `최대 ${c.max}개까지 선택할 수 있습니다.`;
+        return null;
+    }
+    if ("ids" in v) {
+        const r = countRule(c);
+        if (r?.mode === "EXACT" && v.ids.length !== r.n) return `정확히 ${r.n}명을 선택해주세요.`;
+        if (r?.mode === "MAX" && v.ids.length > r.n) return `최대 ${r.n}명까지 선택할 수 있습니다.`;
+        if (r?.mode === "MIN" && v.ids.length < r.n) return `최소 ${r.n}명을 선택해주세요.`;
+        return null;
+    }
+    if ("order" in v) {
+        const opts = (c.options ?? []).filter((o) => !o.deleted).map((o) => o.id);
+        const people = !!c.people_source;
+        const pool: (string | number)[] = people ? cands.map((x) => x.id) : opts;
+        if (v.order.some((k) => !pool.includes(k))) return "선택할 수 없는 항목입니다.";
+        const topN = c.top_n || opts.length || cands.length;
+        if (v.order.length !== topN) return `${topN}개를 순위대로 골라주세요.`;
+        return null;
+    }
+    if ("rows" in v) {
+        const rows = (c.rows ?? []).map((r) => r.id);
+        const got = Object.keys(v.rows).filter((r) => v.rows[r]?.length);
+        if (!c.multi_per_row && got.some((r) => v.rows[r].length > 1)) return "행마다 하나만 선택할 수 있습니다.";
+        if (c.row_required && rows.some((r) => !got.includes(r))) return "모든 행에 응답해주세요.";
+        return null;
+    }
+    if ("file_ids" in v) {
+        if (c.max_files && v.file_ids.length > c.max_files) return `파일은 최대 ${c.max_files}개까지 올릴 수 있습니다.`;
+        return null;
+    }
+    return null;
 }
 
 // ── 같은 팀원 고르기 (베스트협력상) — 팀원 카드 ────────────────────────────────
@@ -297,8 +361,11 @@ export function SurveyAnswerFlow({ survey, onSubmit, onReload, draftKey, nameFie
         const path = walkPath(schema, answers);
         const at = path.findIndex((pid) => pages.find((p) => p.id === pid)?.questions.some((q) => errors[q.id]));
         if (at >= 0) {
+            // 앞 페이지로 돌아가면 왜 돌아갔는지 알려준다 (그냥 넘어가면 "제출했더니 1페이지로" 처럼 보인다)
+            const bad = pages.find((p) => p.id === path[at])!.questions.find((q) => errors[q.id])!;
+            toast.error(`"${bad.title || "질문"}" — ${errors[bad.id]}`);
             setHistory(path.slice(0, at + 1));
-            scrollTo.current = pages.find((p) => p.id === path[at])!.questions.find((q) => errors[q.id])!.id;
+            scrollTo.current = bad.id;
         } else if (errors.guest_name) {
             setHistory(path.slice(0, 1));
             scrollTo.current = "guest_name";
@@ -337,7 +404,7 @@ export function SurveyAnswerFlow({ survey, onSubmit, onReload, draftKey, nameFie
     };
 
     function check(): boolean {
-        const errs = pageErrors(page?.questions ?? [], answers);
+        const errs = pageErrors(page?.questions ?? [], answers, survey.candidates);
         if (guestNameNeeded && history.length === 1 && !guestName.trim()) errs.guest_name = "이름을 입력해 주세요.";
         setErrors(errs);
         const first = (page?.questions ?? []).find((q) => errs[q.id])?.id ?? (errs.guest_name ? "guest_name" : null);
