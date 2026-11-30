@@ -82,7 +82,7 @@ export function PublishDialog({ open, onOpenChange, survey, settings: s, schema,
     const openA = useSurveyAction(survey.id, "open");
     const schedA = useSurveyAction(survey.id, "schedule");
     const n = members?.length;
-    const who = hasSameTeam(schema) ? "같은 팀원 질문 — 그 회차 팀원"
+    const who = hasSameTeam(schema) ? "같은 팀원 질문 — 그 세션 팀원"
         : s.audience === "ANYONE" ? "링크 있는 누구나"
             : s.audience === "SELECTED" ? `고른 사람 ${s.audience_member_ids.length}명`
                 : `기수원${n != null ? ` ${n}명` : ""}${s.audience === "MEMBERS_STAFF" ? " + 운영진" : ""}`;

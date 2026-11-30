@@ -33,7 +33,8 @@ function Row({ s, trash }: { s: SurveyListItem; trash: boolean }) {
     const del = useDeleteSurvey();
     const restore = useSurveyAction(s.id, "restore");
     const manage = useCanManage();
-    const [label, cls] = STATUS[s.status];
+    // 휴지통 설문은 상태와 상관없이 응답을 안 받는다 — "응답 받는 중"처럼 보이지 않게
+    const [label, cls] = trash ? ["휴지통", "bg-gray-100 text-gray-500"] : STATUS[s.status];
     const title = s.title || "제목 없는 설문";
     const responses = s.target_count ? <><b className="tabular-nums">{s.response_count}</b> / {s.target_count}명</>
         : <><b className="tabular-nums">{s.response_count}</b>명 응답</>;

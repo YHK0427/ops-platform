@@ -137,7 +137,7 @@ export function SettingsSheet({ open, onOpenChange, mobile, settings: s, schema,
                     )}
                     <p className="text-xs leading-relaxed text-[var(--color-text-secondary)]">
                         사람 고르기 질문이 있으면 "링크 있는 누구나"는 못 골라요 (기수원 이름이 밖에 보여서).
-                        {team && <b className="font-semibold text-violet-700"> 같은 팀원 질문이 있어 대상은 그 회차 팀원으로 자동이에요.</b>}
+                        {team && <b className="font-semibold text-violet-700"> 같은 팀원 질문이 있어 대상은 그 세션 팀원으로 자동이에요.</b>}
                     </p>
                     {surveyId && status && ["OPEN", "PAUSED", "SCHEDULED"].includes(status) && <RefreshRoster id={surveyId} />}
                 </Group>

@@ -256,11 +256,11 @@ function blockedText(b: Blocked, n: number): { head: string; body: string; copy:
         case "type_changed":
             return { head: "질문 종류는 바꿀 수 없어요", body: `${q(d.title)} — 응답이 이미 ${n}개 들어와 있어요. 종류를 바꾸면 받은 답을 읽을 수 없게 돼요.`, copy: true };
         case "roster_changed":
-            return { head: "후보 명단은 바꿀 수 없어요", body: `${q(d.title)} — 응답이 이미 ${n}개 들어와 있어요. 명단이나 회차를 바꾸면 받은 표가 엉켜요. 다른 명단으로 받으려면 설문을 복제해서 새로 만들어요.`, copy: false, dup: true };
+            return { head: "후보 명단은 바꿀 수 없어요", body: `${q(d.title)} — 응답이 이미 ${n}개 들어와 있어요. 명단이나 세션을 바꾸면 받은 표가 엉켜요. 다른 명단으로 받으려면 설문을 복제해서 새로 만들어요.`, copy: false, dup: true };
         case "anonymity_weakened":
             return { head: "실명 쪽으로는 바꿀 수 없어요", body: "익명으로 받기로 한 약속이라, 응답이 들어온 뒤에는 바꿀 수 없어요.", copy: false };
         case "team_session_changed":
-            return { head: "팀 회차는 바꿀 수 없어요", body: "이미 받은 답이 그 회차 팀 기준이에요. 다른 회차로 하려면 설문을 복제해서 새로 만들어요.", copy: false, dup: true };
+            return { head: "팀 세션은 바꿀 수 없어요", body: "이미 받은 답이 그 세션 팀 기준이에요. 다른 세션으로 하려면 설문을 복제해서 새로 만들어요.", copy: false, dup: true };
         default:
             return { head: "응답이 있어 바꿀 수 없어요", body: String(d.title ?? ""), copy: false };
     }
@@ -357,7 +357,7 @@ export function EditRulesList() {
                 <b className="text-rose-700">막아둬요</b>
                 <span>질문 종류 바꾸기 <span className={note}>→ "새 질문으로 복사해서 바꾸기"</span></span>
                 <span>익명을 실명으로 <span className={note}>(익명 약속이라)</span></span>
-                <span>후보 명단·팀 회차 바꾸기</span>
+                <span>후보 명단·팀 세션 바꾸기</span>
             </div>
         </div>
     );

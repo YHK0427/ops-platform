@@ -1,14 +1,14 @@
 import { Star } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { ErrorText, NoResult, NumField, cfgSetter, inputCls, tint, type AnswerProps, type EditorProps, type ResultProps } from "./common";
+import { ErrorText, NoResult, NumField, cfgSetter, clampInt, inputCls, tint, type AnswerProps, type EditorProps, type ResultProps } from "./common";
 
 export function Editor({ q, onChange }: EditorProps) {
     const set = cfgSetter(q, onChange);
     return (
         <div className="space-y-1">
-            <NumField label="가장 낮은 점수" value={q.config.min ?? 1} min={0} max={1} onChange={(n) => set({ min: n ?? 1 })} />
-            <NumField label="가장 높은 점수" value={q.config.max ?? 5} min={2} max={10} onChange={(n) => set({ max: n ?? 5 })} />
+            <NumField label="가장 낮은 점수" value={q.config.min ?? 1} min={0} max={1} onChange={(n) => set({ min: clampInt(n, 0, 1, 1) })} />
+            <NumField label="가장 높은 점수 (10까지)" value={q.config.max ?? 5} min={2} max={10} onChange={(n) => set({ max: clampInt(n, 2, 10, 5) })} />
             <Input className={inputCls} placeholder="낮은 쪽 문구 (예: 별로)" value={q.config.min_label ?? ""} onChange={(e) => set({ min_label: e.target.value })} />
             <Input className={inputCls} placeholder="높은 쪽 문구 (예: 최고)" value={q.config.max_label ?? ""} onChange={(e) => set({ max_label: e.target.value })} />
         </div>

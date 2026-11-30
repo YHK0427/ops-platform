@@ -1,9 +1,9 @@
 /* eslint-disable react-refresh/only-export-components -- 컴포넌트와 헬퍼를 한 파일에 둔다 (HMR 경고일 뿐) */
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useMembers } from "@/hooks/useMembers";
 import { cn } from "@/lib/utils";
-import type { Answers, Candidate, SurveyQuestion, SurveySchema } from "@/types/survey";
+import type { Answers, Candidate, PeopleSourceKind, SurveyQuestion, SurveySchema } from "@/types/survey";
 import { registry } from "@/components/survey/questions/registry";
 import { answerError } from "@/components/survey/answer/SurveyAnswerFlow";
 
@@ -43,6 +43,9 @@ const mix = (h: number) => {
     return (h ^ (h >>> 16)) >>> 0;
 };
 
+/** 미리보기에서 기수원으로 흉내 내는 명단 — 실제 후보 안내 */
+const FAKE_SRC: Partial<Record<PeopleSourceKind, string>> = { STAFF: "운영진", ATTENDEES: "그 세션 출석자", SAME_TEAM: "응답자의 같은 팀원" };
+
 /** 답이 비었나 — {text:" "}, {options:[]}, {rows:{r:[]}} 같은 빈 값도 안 쓴 것으로 (응답 화면 isEmpty 와 같게) */
 const isEmpty = (v: unknown): boolean => v == null || (typeof v === "string" ? !v.trim()
     : Array.isArray(v) ? !v.length : typeof v === "object" ? Object.values(v).every(isEmpty) : false);
@@ -60,7 +63,13 @@ export function PreviewPhone({ schema, title, description, pageIndex, showProgre
     if (view.follow !== pageIndex) setView({ follow: pageIndex, at: pageIndex });
     const [done, setDone] = useState(false);
     const { data: members = [] } = useMembers();
-    const sample: Candidate[] = useMemo(() => members.slice(0, 12).map((m) => ({ id: m.id, name: m.name })), [members]);
+    /** 후보 흉내 — 서버처럼 직접 고른 사람·뺀 사람은 반영. 운영진·출석자·같은 팀원은 기수원으로 흉내 (아래 안내) */
+    const sampleFor = (q: SurveyQuestion): Candidate[] => {
+        const c = q.type === "people" ? q.config : q.config.people_source;
+        const ex = new Set(c?.exclude_ids ?? []);
+        const pick = c?.source === "PICK" ? new Set(c.pick_ids ?? []) : null;
+        return members.filter((m) => (!pick || pick.has(m.id)) && !ex.has(m.id)).slice(0, 12).map((m) => ({ id: m.id, name: m.name }));
+    };
     const n = schema.pages.length;
     const at = Math.min(view.at, n - 1);
     const page = schema.pages[at];
@@ -75,7 +84,7 @@ export function PreviewPhone({ schema, title, description, pageIndex, showProgre
         for (const q of page.questions) {
             if (q.hidden || q.type === "info") continue;
             const v = answers[q.id];
-            const err = isEmpty(v) ? (q.required ? "필수 질문이에요" : null) : answerError(q, v!, q.type === "people" || q.type === "rank" ? sample : []);
+            const err = isEmpty(v) ? (q.required ? "필수 문항이에요" : null) : answerError(q, v!, q.type === "people" || q.type === "rank" ? sampleFor(q) : []);
             if (err) e[q.id] = err;
         }
         if (Object.keys(e).length) return setErrs(e);
@@ -102,6 +111,7 @@ export function PreviewPhone({ schema, title, description, pageIndex, showProgre
             {page.questions.filter((q) => !q.hidden).map((q) => {
                 const A = registry[q.type].Answer;
                 const people = q.type === "people" || (q.type === "rank" && !!q.config.people_source);
+                const fake = people ? FAKE_SRC[(q.type === "people" ? q.config.source : q.config.people_source?.source) ?? "COHORT"] : undefined;
                 return (
                     <div key={q.id} className={cn("rounded-xl border bg-white p-3", errs[q.id] ? "border-red-400" : "border-[var(--color-border-subtle)]")}>
                         <p className="mb-2 break-words text-sm font-bold">
@@ -111,11 +121,12 @@ export function PreviewPhone({ schema, title, description, pageIndex, showProgre
                         {q.description && q.type !== "info" && <p className="-mt-1 mb-2 whitespace-pre-wrap text-xs text-[var(--color-text-secondary)]">{q.description}</p>}
                         {q.type === "info" && q.description && <p className="mb-2 whitespace-pre-wrap text-sm">{q.description}</p>}
                         {q.image && q.type !== "info" && <img src={q.image} alt="" className="mb-2 max-h-40 w-full rounded-md object-contain" />}
-                        <A q={shown(q, key)} value={answers[q.id]} candidates={people ? sample : undefined}
+                        <A q={shown(q, key)} value={answers[q.id]} candidates={people ? sampleFor(q) : undefined}
                             onChange={(v) => {
                                 setAnswers((a) => { const c = { ...a }; if (v === undefined) delete c[q.id]; else c[q.id] = v; return c; });
                                 if (errs[q.id]) setErrs((e) => { const n = { ...e }; delete n[q.id]; return n; });
                             }} />
+                        {fake && <p className="mt-1.5 text-xs text-[var(--color-text-muted)]">미리보기라 기수원으로 보여줘요 · 실제로는 {fake}만 나와요</p>}
                         {errs[q.id] && <p role="alert" className="mt-1.5 text-xs font-medium text-red-600">{errs[q.id]}</p>}
                     </div>
                 );

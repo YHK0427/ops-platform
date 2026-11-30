@@ -173,12 +173,21 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
         window.addEventListener("beforeunload", warn);
         return () => window.removeEventListener("beforeunload", warn);
     }, [st.dirty, saveState]);
-    // 화면을 떠날 때(브라우저 뒤로·iOS 밀어서 뒤로·앱 전환) 기다리던 저장을 바로 보낸다
+    // 화면을 떠날 때(탭 닫기·새로고침·브라우저 뒤로·iOS 밀어서 뒤로·앱 전환) 기다리던 저장을 바로 보낸다.
+    // 저장 요청은 keepalive 라 페이지가 내려가도 끝까지 간다 (useSaveSurvey). 두 이벤트가 다 와도 inFlight 로 한 번만.
+    // ponytail: 이미 저장이 나가 있는 동안 닫으면 그 뒤 수정은 응답을 기다리다 페이지와 같이 사라진다 (왕복 한 번 길이)
     useEffect(() => {
-        const hide = () => { if (document.visibilityState === "hidden" && !discard.current) void flushRef.current(); };
-        document.addEventListener("visibilitychange", hide);
+        const hide = () => { if (!discard.current) void flushRef.current(); };
+        const vis = () => { if (document.visibilityState === "hidden") hide(); };
+        // 연결이 돌아오면 실패한 저장을 알아서 다시 (빨간 표시를 못 보고 지나쳐도)
+        const online = () => { if (failed.current) { failed.current = null; setTick((t) => t + 1); } };
+        document.addEventListener("visibilitychange", vis);
+        window.addEventListener("pagehide", hide);
+        window.addEventListener("online", online);
         return () => {
-            document.removeEventListener("visibilitychange", hide);
+            document.removeEventListener("visibilitychange", vis);
+            window.removeEventListener("pagehide", hide);
+            window.removeEventListener("online", online);
             if (!discard.current && docRef.current !== savedRef.current) void flushRef.current();
         };
     }, []);
@@ -267,8 +276,11 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
         flushSync(() => { id = addAfterActive(); });
         document.getElementById(`q-${id}`)?.querySelector<HTMLInputElement>("input:not([type=file])")?.focus();
     };
-    /** 펼친 질문이 없을 때 "지금 위치" = 화면 가운데보다 위로 머리가 올라간 마지막 페이지 */
+    /** 펼친 질문이 없을 때 "지금 위치" = 화면 가운데보다 위로 머리가 올라간 마지막 페이지.
+     *  맨 아래까지 내렸으면 마지막 페이지 — 짧은 마지막 페이지는 머리가 가운데 위로 못 올라온다 */
     const pageInView = () => {
+        const root = document.documentElement;
+        if (window.scrollY + window.innerHeight >= root.scrollHeight - 8) return schema.pages[schema.pages.length - 1].id;
         let id = schema.pages[0].id;
         for (const p of schema.pages) {
             const el = document.getElementById(`page-${p.id}`);
@@ -489,8 +501,10 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
                 ? <button type="button" onClick={() => setConflictOpen(true)} className="flex items-center gap-1 rounded-md bg-red-50 px-2 py-1 text-xs font-semibold text-red-700">
                     <AlertCircle className="h-3.5 w-3.5" />다른 운영진이 먼저 저장 · 고르기
                 </button>
-                : <button type="button" onClick={() => { failed.current = null; void doSave(doc); }} className="flex items-center gap-1 rounded-md bg-red-50 px-2 py-1 text-xs font-semibold text-red-700">
-                    <RotateCw className="h-3.5 w-3.5" />저장 안 됨 · 다시 시도
+                : <button type="button" onClick={() => { failed.current = null; void doSave(doc); }} aria-label="저장 안 됨 · 다시 시도"
+                    className="flex items-center gap-1 rounded-md bg-red-50 px-2 py-1 text-xs font-semibold text-red-700">
+                    {/* 휴대폰 머리줄은 탭·시작 버튼 사이라 좁다 — 짧게 */}
+                    <RotateCw className="h-3.5 w-3.5" />{mobile ? "다시 저장" : "저장 안 됨 · 다시 시도"}
                 </button>;
 
     const [leaveAsk, setLeaveAsk] = useState(false);
@@ -755,7 +769,7 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
                         setWarn(null);
                         setSaveState("saved");
                         void duplicate.mutateAsync({ copy_from: sid }).then((c) => {
-                            toast.success("설문을 복제했어요", { description: "복제한 설문에서 명단·회차를 바꿔요. 원래 설문은 그대로예요." });
+                            toast.success("설문을 복제했어요", { description: "복제한 설문에서 명단·세션을 바꿔요. 원래 설문은 그대로예요." });
                             nav(`/surveys/${c.id}/edit`);
                         }).catch(() => { /* 훅이 토스트 */ });
                     }} />

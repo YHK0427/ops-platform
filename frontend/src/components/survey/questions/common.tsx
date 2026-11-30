@@ -87,6 +87,10 @@ export function ToggleRow({ label, checked, onChange }: { label: string; checked
 }
 
 /** 숫자 칸 — 비우면 null */
+/** 칸에 친 수를 범위 안으로 (HTML min/max 는 막지 못한다) — 비우면 기본값 */
+export const clampInt = (n: number | null, lo: number, hi: number, dflt: number) =>
+    n === null || Number.isNaN(n) ? dflt : Math.min(hi, Math.max(lo, Math.round(n)));
+
 export function NumField({ label, value, onChange, min, max, placeholder }: {
     label: string; value: number | null | undefined; onChange: (n: number | null) => void;
     min?: number; max?: number; placeholder?: string;

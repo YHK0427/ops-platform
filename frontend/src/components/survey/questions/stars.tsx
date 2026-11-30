@@ -1,11 +1,11 @@
 import { Star } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { ErrorText, NumField, cfgSetter, type AnswerProps, type EditorProps } from "./common";
+import { ErrorText, NumField, cfgSetter, clampInt, type AnswerProps, type EditorProps } from "./common";
 export { Result } from "./scale";
 
 export function Editor({ q, onChange }: EditorProps) {
     const set = cfgSetter(q, onChange);
-    return <NumField label="별 개수" value={q.config.max ?? 5} min={2} max={10} onChange={(n) => set({ max: n ?? 5 })} />;
+    return <NumField label="별 개수 (10개까지)" value={q.config.max ?? 5} min={2} max={10} onChange={(n) => set({ max: clampInt(n, 2, 10, 5) })} />;
 }
 
 export function Answer({ q, value, onChange, error }: AnswerProps) {
