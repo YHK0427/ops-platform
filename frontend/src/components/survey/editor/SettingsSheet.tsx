@@ -23,6 +23,12 @@ const ANON_RANK: Record<Anonymity, number> = { NAMED: 0, ANON: 1, ANON_STRICT: 2
 export const hasSameTeam = (s: SurveySchema) => s.pages.some((p) => p.questions.some((q) =>
     (q.type === "people" ? q.config.source : q.config.people_source?.source) === "SAME_TEAM"));
 
+/** 같은 팀원 질문들이 고른 세션 수 — 2개 이상이면 시작 못 한다 (서버 validate_schema) */
+export const sameTeamSessionCount = (s: SurveySchema) => new Set(s.pages.flatMap((p) => p.questions.flatMap((q) => {
+    const src = q.type === "people" ? q.config : q.config.people_source;
+    return src?.source === "SAME_TEAM" ? [src.session_id ?? null] : [];
+}))).size;
+
 const pad = (n: number) => String(n).padStart(2, "0");
 /** ISO → 이 기기 시각의 날짜·시각 칸 값 */
 export function localParts(iso: string | null): { date: string; time: string } {

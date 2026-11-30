@@ -1,3 +1,4 @@
+import { TeamsChangedNotice } from "@/components/survey/TeamsChangedNotice";
 import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ChevronLeft, Info, MoreHorizontal } from "lucide-react";
@@ -169,6 +170,7 @@ export default function SurveyResults() {
                     <Badges status={r.status} anonymity={r.anonymity} />
                 </div>
                 {trashed && <p role="status" className="rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">휴지통에 있는 설문이에요. 설문 목록의 휴지통에서 되살릴 수 있어요.</p>}
+                {!trashed && <TeamsChangedNotice s={s} manage={manage} />}
                 {/* 명세 14장 12번 — 계정 없는 업로드가 한도(1시간 300개 · 5GB)를 넘어 자동으로 멈춤. 확인 뒤 운영진이 다시 켠다 */}
                 {s.guest_uploads_blocked && !trashed && (
                     <div role="alert" className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 md:flex-row md:items-center">

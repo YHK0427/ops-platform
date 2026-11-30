@@ -206,3 +206,11 @@ def test_scale_and_stars_capped_at_10():  # G1-B7 — 20을 치면 20칸이 되�
     assert has(validate_schema({"pages": [page("p_aa", [q("q_aa", "scale", min=-3, max=5)])]}), "0~10")
     assert has(validate_schema({"pages": [page("p_aa", [q("q_aa", "stars", max=20)])]}), "2~10")
     assert validate_schema({"pages": [page("p_aa", [q("q_aa", "scale", min=0, max=10), q("q_bb", "stars", max=10)])]}) == []
+
+
+def test_respondent_view_keeps_deleted_option_labels_aside():
+    from app.services.survey_schema import respondent_view
+    sch = {"pages": [{"id": "p_aa", "title": "", "questions": [{"id": "q_aa", "type": "single", "title": "t", "config": {
+        "options": [{"id": "o_aa", "label": "살림"}, {"id": "o_bb", "label": "지움", "deleted": True}]}}]}]}
+    cfg = respondent_view(sch)["pages"][0]["questions"][0]["config"]
+    assert [o["id"] for o in cfg["options"]] == ["o_aa"] and cfg["gone"] == {"o_bb": "지움"}

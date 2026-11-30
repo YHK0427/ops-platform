@@ -216,9 +216,8 @@ def answer_text(q: dict, a: dict | None, mnames: dict, unames: dict) -> str:
 
 
 def safe_cell(v):
-    """엑셀 칸 글자 — 엑셀이 못 담는 제어 문자(벨 문자 등 → openpyxl IllegalCharacterError 로 500)는 지우고,
-    수식 주입 방지로 = + - @ 탭 CR 로 시작하면 앞에 ' 를 붙인다 (제어 문자를 지운 뒤에 본다)."""
+    """엑셀 칸 글자 — 엑셀이 못 담는 제어 문자(벨 문자 등 → openpyxl IllegalCharacterError 로 500)는 지운다.
+    수식 주입은 survey_export.as_text 가 칸을 글자 칸으로 못박아 막는다 (앞에 ' 를 붙이면 그 글자가 그대로 보여서)."""
     if not isinstance(v, str):
         return v
-    v = ILLEGAL_CHARACTERS_RE.sub("", v)
-    return "'" + v if v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
+    return ILLEGAL_CHARACTERS_RE.sub("", v)

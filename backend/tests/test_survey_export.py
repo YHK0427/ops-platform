@@ -31,7 +31,7 @@ def test_named_sheet_kinds_team_numbers():
     r = [c.value for c in ws[2]]
     assert r[1] == "기수원" and r[2] == "1조" and [c.value for c in ws[3]][1] == "운영진"
     assert r[4 + 1] == 4 and isinstance(r[4 + 1], int)          # 점수는 숫자 칸
-    assert r[4 + 2] == "'=1+1"                                   # 수식 주입 막기
+    assert r[4 + 2] == "=1+1" and ws.cell(2, 4 + 3).data_type == "s"  # 수식 아닌 글자 칸 (' 없이 그대로)
     assert ws.freeze_panes == "B2"
 
 
@@ -46,7 +46,7 @@ def test_summary_counts_and_grouped_text():
     vals = [[c.value for c in row] for row in wb("ANON")["요약"].iter_rows()]
     flat = [v for row in vals for v in row if v is not None]
     assert "1. 만족도" in flat and ["좋음", 2, 1.0] in [r[:3] for r in vals]
-    assert ["'=1+1", 2] in [r[:2] for r in vals]                # 같은 글 답 묶음
+    assert ["=1+1", 2] in [r[:2] for r in vals]                # 같은 글 답 묶음
     assert ["1조", "다", 2] in [r[:3] for r in vals]            # 팀 1등
 
 
@@ -57,7 +57,12 @@ def test_control_characters_do_not_break_export():
                        team_names={7: "1조"}, exported_at=datetime(2026, 11, 30, 16, 0))
     w.save(io.BytesIO())
     col = [c.value for c in w["응답"]["G"]][1:]
-    assert col == ["벨소리", "'=1+1"]  # 제어 문자를 지운 뒤에도 수식은 막는다
+    assert col == ["벨소리", "=1+1"]  # 제어 문자를 지운 뒤에도 수식은 막는다
+    from openpyxl import load_workbook
+    buf = io.BytesIO()
+    w.save(buf)
+    back = load_workbook(io.BytesIO(buf.getvalue()))["응답"]["G3"]
+    assert back.value == "=1+1" and back.data_type == "s"  # 다시 열어도 수식이 아니다
 
 
 def test_date_without_year_shows_month_day():

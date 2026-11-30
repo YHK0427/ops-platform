@@ -1,6 +1,7 @@
+import { TeamsChangedNotice } from "@/components/survey/TeamsChangedNotice";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { DndContext, DragOverlay, PointerSensor, TouchSensor, closestCenter, useSensor, useSensors, type DragEndEvent, type DragOverEvent } from "@dnd-kit/core";
 import { SortableContext } from "@dnd-kit/sortable";
@@ -12,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import {
     AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { surveyKeys, useCreateSurvey, useSaveSurvey, useSurvey } from "@/hooks/useSurveys";
+import { surveyKeys, useCanManage, useCreateSurvey, useSaveSurvey, useSurvey } from "@/hooks/useSurveys";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { newId, type Blocked, type NeedsAck, type QuestionType, type Survey, type SurveyQuestion } from "@/types/survey";
 import { newQuestion, registry } from "@/components/survey/questions/registry";
@@ -25,7 +26,7 @@ import { TypeSheet } from "@/components/survey/editor/TypeMenu";
 import { cyclePages, pageLabel, typing as typingIn } from "@/components/survey/editor/PageBlock";
 import { pasteable, useClipboard } from "@/components/survey/editor/useClipboard";
 import { MobileSelection, SelectionBar, type SelectionActions } from "@/components/survey/editor/SelectionBar";
-import { ANON_LABEL, AUD_LABEL, SettingsSheet } from "@/components/survey/editor/SettingsSheet";
+import { ANON_LABEL, AUD_LABEL, SettingsSheet, sameTeamSessionCount } from "@/components/survey/editor/SettingsSheet";
 import { PublishDialog, ShareDialog, StatusActions, fmtWhen } from "@/components/survey/editor/PublishDialog";
 import { BlockedDialog, EditRulesList, NeedsAckDialog } from "@/components/survey/editor/EditWarnDialog";
 import { ImportDialog } from "@/components/survey/editor/ImportDialog";
@@ -64,6 +65,7 @@ export default function SurveyEditor() {
     const { data, isLoading, isError, refetch } = useSurvey(sid);
     const [gen, setGen] = useState(0);
     const reload = useCallback(async () => { await refetch(); setGen((g) => g + 1); }, [refetch]);
+    const manage = useCanManage();
     if (isLoading) {
         return <div className="flex min-h-screen items-center justify-center bg-[var(--color-base)]"><Loader2 className="h-6 w-6 animate-spin text-[var(--color-text-muted)]" /></div>;
     }
@@ -76,6 +78,8 @@ export default function SurveyEditor() {
             </div>
         );
     }
+    // 열람 전용은 편집 못 함(서버도 403) — 시작한 설문은 결과로, 작성 중이면 목록으로
+    if (!manage) return <Navigate replace to={data.status === "DRAFT" ? "/announcements?tab=survey" : `/surveys/${sid}/results`} />;
     return <EditorScreen key={`${sid}:${gen}`} survey={data} offline={isError} onReload={reload} />;
 }
 
@@ -595,6 +599,7 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
                 <main className="min-w-0 max-w-[640px] flex-1" onClick={(e) => { if (mobile && e.target === e.currentTarget) setActive(null); }}>
                     {mobile && tab === "preview" ? preview(true) : (
                         <div className="flex flex-col gap-3">
+                            <TeamsChangedNotice s={latest} />
                             <input aria-label="설문 제목" placeholder="제목을 입력하세요" value={doc.title} maxLength={200}
                                 autoFocus={!doc.title && !mobile}
                                 onChange={(e) => dispatch({ type: "meta", title: e.target.value })}
@@ -613,6 +618,12 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
                                         <b>페이지 이동이 돌고 돌아요</b> ({schema.pages.flatMap((p, i) => (cycle.has(p.id) ? [i + 1] : [])).join("·")}페이지) — 응답자가 같은 페이지를 끝없이 보게 돼요.
                                         빨간 표시된 페이지 끝·선택지 이동을 고쳐주세요. 고치기 전에는 응답 받기를 시작할 수 없어요.
                                     </span>
+                                </p>
+                            )}
+                            {sameTeamSessionCount(schema) > 1 && (
+                                <p role="alert" className="flex items-start gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-[13px] text-red-800">
+                                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                                    <span><b>'같은 팀원' 질문들의 세션이 서로 달라요</b> — 한 설문에선 한 세션 팀만 쓸 수 있어요. 세션을 하나로 맞춰 주세요. 맞추기 전에는 응답 받기를 시작할 수 없어요.</span>
                                 </p>
                             )}
                             {selecting && <p className="px-0.5 text-xs text-[var(--color-text-secondary)]">질문을 길게 누르면 선택 모드 · 눌러서 더 고르기</p>}

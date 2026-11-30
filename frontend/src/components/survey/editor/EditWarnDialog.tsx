@@ -107,21 +107,26 @@ function needText(n: NeedsAck): { head: string; sub?: string; yes: Choice; no: C
         case "count_reduced":
             return {
                 head: `${q(d.title)} 고르는 개수를 줄여요`,
-                yes: ["줄이기", `이미 낸 ${k}명 중 넘게 고른 답은 결과에 따로 표시돼요.`],
+                yes: ["줄이기", `${k ? `이미 답한 ${k}명의 답은 그대로 남아요. ` : ""}새로 답하는 사람부터 바뀐 개수를 따라요.`],
                 no: ["원래대로", "고르는 개수를 되돌려요."],
             };
         case "closes_earlier":
             return {
                 head: `마감을 ${d.new ? fmtWhen(String(d.new)) : ""}로 앞당겨요`,
-                yes: ["앞당기기", "아직 안 낸 사람은 그때까지만 낼 수 있어요."],
+                yes: ["앞당기기", k ? `아직 안 낸 ${k}명은 그때까지만 낼 수 있어요.` : "아직 안 낸 사람은 그때까지만 낼 수 있어요."],
                 no: ["원래대로", d.old ? `${fmtWhen(String(d.old))} 마감으로 둬요` : "마감 없이 둬요"],
             };
-        case "audience_reduced":
+        case "audience_reduced": {
+            const from = AUD_LABEL[d.old as Audience] ?? String(d.old), to = AUD_LABEL[d.new as Audience] ?? String(d.new);
+            const names = (d.dropped as string[] | undefined) ?? [];
+            const who = names.length ? `${names.slice(0, 3).join(", ")}${k > 3 ? ` 외 ${k - 3}명` : ""}` : "";
             return {
-                head: `응답 대상을 '${AUD_LABEL[d.new as Audience] ?? d.new}'(으)로 줄여요`,
-                yes: ["줄이기", "이미 받은 답은 그대로 남아요."],
-                no: ["원래대로", `'${AUD_LABEL[d.old as Audience] ?? d.old}'(으)로 둬요`],
+                head: k ? `응답 대상에서 ${k}명이 빠져요` : `응답 대상을 '${to}'(으)로 줄여요`,
+                sub: from !== to ? `'${from}' → '${to}'` : undefined,
+                yes: ["줄이기", `${who ? `${who} 님은 더 못 내요. ` : d.old === "ANYONE" ? "계정 없는 사람은 더 못 내요. " : ""}이미 받은 답은 그대로 남아요.`],
+                no: ["원래대로", from !== to ? `'${from}'(으)로 둬요` : "명단을 원래대로 되돌려요"],
             };
+        }
         case "anonymity_strengthened": {
             const to = ANON_LABEL[d.new as Anonymity] ?? "익명", from = ANON_LABEL[d.old as Anonymity] ?? "실명";
             return {

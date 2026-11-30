@@ -39,6 +39,8 @@ export interface RewardDefault { score?: number; reason?: string; count?: number
 /** 질문 종류별 설정 — 해당 종류에 없는 칸은 비어 있다. */
 export interface QuestionConfig extends Partial<PeopleConfig> {
     options?: SurveyOption[];
+    /** 응답자 화면 전용 — 지운 선택지 id → 이름 ("내 답" 요약에만) */
+    gone?: Record<string, string>;
     allow_other?: boolean;
     shuffle?: boolean;
     // multi
@@ -149,6 +151,8 @@ export interface Survey extends SurveySettings {
     /** 저장 응답에만 — "다시 골라주세요" 알림을 보낸 기기 수 */
     notified?: number;
     response_count?: number;
+    /** 시작 때 고정한 팀 구성이 지금 세션 팀과 다름 (팀 설문만) */
+    teams_changed?: boolean;
     editors?: string[];
 }
 

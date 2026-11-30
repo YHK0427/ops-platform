@@ -65,6 +65,9 @@ app.add_middleware(
 
 
 def _actor_label(request: Request) -> str:
+    # 설문 응답 경로는 누가 냈는지 남기지 않는다 — 익명 설문의 제출 시각과 짝지어질 수 있어서 (접속 기록 _ANON_PATH 와 같은 기준)
+    if _ANON_PATH.match(request.url.path):
+        return "anon"
     actor = request.scope.get("actor") or {}
     return actor.get("username") or "anon"
 
@@ -91,7 +94,7 @@ async def global_exception_handler(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
 
-from app.access_log import access_log_middleware  # noqa: E402
+from app.access_log import _ANON_PATH, access_log_middleware  # noqa: E402
 
 # 접속 기록 — 누가 언제 어느 화면을 봤는지. 응답을 돌려준 뒤 뒤에서 쓴다.
 app.middleware("http")(access_log_middleware)

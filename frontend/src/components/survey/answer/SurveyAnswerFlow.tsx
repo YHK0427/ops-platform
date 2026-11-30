@@ -108,7 +108,8 @@ function isEmpty(v?: AnswerValue): boolean {
 /** 내 답 한 줄 요약 (제출 후 화면) */
 export function answerText(q: SurveyQuestion, v: AnswerValue | undefined, cands: Candidate[] = []): string {
     if (!v) return "";
-    const opt = (id: string | number) => q.config.options?.find((o) => o.id === id)?.label ?? "";
+    const opt = (id: string | number) => q.config.options?.find((o) => o.id === id)?.label
+        ?? (q.config.gone?.[id] !== undefined ? `${q.config.gone[id]} (지운 선택지)` : "");
     const who = (id: number) => cands.find((c) => c.id === id)?.name ?? "";
     if ("text" in v) return v.text;
     if ("option" in v) return opt(v.option);
@@ -159,7 +160,9 @@ function pageErrors(qs: SurveyQuestion[], answers: Answers, cands: Record<string
 }
 
 const PHONE = /^01\d-?\d{3,4}-?\d{4}$/;
-const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+// 빈칸 = 파이썬 \s 와 같은 집합 (JS \s 는 U+001C~001F·U+0085 를 빼고 BOM 을 넣어서 서버와 어긋난다)
+const NOT_WS = `[^@${PY_WS.slice(1, -1)}]+`;
+const EMAIL = new RegExp(`^${NOT_WS}@${NOT_WS}\\.${NOT_WS}$`);
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 const DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/; // 파이썬 float() 이 받는 10진수 (inf·nan·0x 제외)
 const range = (lo?: number | null, hi?: number | null) =>
@@ -425,7 +428,9 @@ export function SurveyAnswerFlow({ survey, onSubmit, onReload, draftKey, nameFie
     // 그린 뒤 스크롤
     useEffect(() => {
         if (!scrollTo.current) return;
-        cards.current.get(scrollTo.current)?.scrollIntoView({ behavior: "smooth", block: "center" });
+        const el = cards.current.get(scrollTo.current);
+        if (!el) return; // 앞 페이지로 돌아가는 중이면 아직 안 그려졌다 — 다음 렌더에서 다시
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
         scrollTo.current = null;
     });
 
@@ -532,7 +537,7 @@ export function SurveyAnswerFlow({ survey, onSubmit, onReload, draftKey, nameFie
                 )}
                 {!onClose && <span className="w-11 shrink-0" aria-hidden />}
                 <h1 className="min-w-0 flex-1 truncate text-center text-[15px] font-bold">{survey.title || "설문"}</h1>
-                <span className="flex w-11 shrink-0 justify-end text-[13px] tabular-nums text-gray-500">
+                <span className="flex min-w-11 max-w-[45%] shrink-0 justify-end text-[13px] tabular-nums text-gray-500">
                     {editing && survey.show_progress && path.length > 1 ? `${step} / ${path.length}`
                         : survey.team ? <span className="truncate rounded-md bg-gray-100 px-1.5 py-0.5 text-xs font-bold text-gray-700">{survey.team}</span> : ""}
                 </span>

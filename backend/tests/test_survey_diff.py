@@ -146,3 +146,36 @@ def test_count_boundaries():
     assert not _reduced(_cnt("multi", max=2), _cnt("multi", max=3))  # 완화는 자유
     assert not _reduced(_cnt("multi", min=2), _cnt("multi", min=1))
     assert not _reduced(_cnt("people", count_mode="EXACT", count=2), _cnt("people", count_mode="MAX", count=3))
+
+
+def test_unanswered_question_is_free():
+    """응답이 있어도 아무도 답하지 않은 질문(응답 뒤 새로 넣은 질문 등)은 종류·선택지·필수를 바로 바꿀 수 있다."""
+    old = _schema(extra_q=[{"id": "q_new", "type": "short", "title": "새 질문", "required": False, "config": {}}])
+    new = copy.deepcopy(old)
+    q = new["pages"][0]["questions"][1]
+    q.update(type="single", required=True, config={"options": [{"id": "o_x", "label": "x"}]})
+    assert classify(old, new, {}, {}, answered={"q_aa"}) == ([], [])
+    assert kinds(classify(old, new, {}, {})[1]) == ["type_changed"]  # answered 모르면 예전처럼 막음
+    # 답 있는 질문은 그대로 막힘
+    new["pages"][0]["questions"][0]["type"] = "multi"
+    assert kinds(classify(old, new, {}, {}, answered={"q_aa"})[1]) == ["type_changed"]
+    # 안 답한 질문의 선택지를 지워도 확인 없이 저장된다
+    old2 = _schema()
+    new2 = _schema(options=[{"id": "o_aa", "label": "참가"}])
+    assert classify(old2, new2, {}, {}, answered=set()) == ([], [])
+    out = apply_acks(old2, new2, [], answered=set())
+    assert [o["id"] for o in out["pages"][0]["questions"][0]["config"]["options"]] == ["o_aa"]
+
+
+def test_hiding_live_question_or_option_needs_ack():
+    """빼지 않고 hidden/deleted 만 켜서 보내도 지우기 확인을 받는다 (되살린 질문을 낡은 편집기가 덮어쓰는 경우)."""
+    old = _schema()
+    new = copy.deepcopy(old)
+    new["pages"][0]["questions"][0]["hidden"] = True
+    assert kinds(classify(old, new, {}, {})[0]) == ["question_removed"]
+    new = copy.deepcopy(old)
+    new["pages"][0]["questions"][0]["config"]["options"][1]["deleted"] = True
+    assert kinds(classify(old, new, {}, {})[0]) == ["option_removed"]
+    # 이미 숨긴 것은 그대로 보내도 아무것도 안 묻는다
+    old["pages"][0]["questions"][0]["hidden"] = True
+    assert classify(old, copy.deepcopy(old), {}, {}) == ([], [])

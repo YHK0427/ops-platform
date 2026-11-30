@@ -137,7 +137,7 @@ def validate_schema(schema):
                 sid = src.get("session_id")
                 same_team.add(sid if isinstance(sid, (str, int)) else repr(sid))
     if len(same_team) > 1:
-        errs.append("같은 팀 질문의 회차(session_id)는 설문 내에서 하나만 쓸 수 있습니다.")
+        errs.append("'같은 팀원' 질문들의 세션이 서로 달라요. 한 설문에선 한 세션 팀만 쓸 수 있어요.")
 
     ids = {p["id"] for p in pages if isinstance(p.get("id"), str)}
     graph = {}
@@ -198,6 +198,9 @@ def respondent_view(schema, shuffle_questions=False, rng=None):
             cfg = q.get("config") or {}
             cfg.pop("reward", None)
             if isinstance(cfg.get("options"), list):
+                # 지운 선택지는 못 고르게 빼되, 이미 고른 사람의 "내 답" 요약에 이름이 보이게 라벨만 남긴다
+                if gone := {o["id"]: o.get("label", "") for o in cfg["options"] if o.get("deleted")}:
+                    cfg["gone"] = gone
                 cfg["options"] = [o for o in cfg["options"] if not o.get("deleted")]
                 if cfg.get("shuffle"):
                     rng.shuffle(cfg["options"])

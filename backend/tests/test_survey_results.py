@@ -89,10 +89,10 @@ def test_rank_preview_same_team():
     assert t10 == [(2, False)] and t11 == [(4, True), (5, True)]
 
 
-def test_safe_cell_neutralizes_formulas():
+def test_safe_cell_keeps_text_strips_control_chars():
+    """수식 막기는 엑셀 칸 종류로 (test_survey_export) — 글자는 그대로 둔다."""
     from app.services.survey_results import safe_cell
-    for v in ("=1+1", "+1", "-1", "@SUM(A1)", "\t=x", "\r=x"):
-        assert safe_cell(v).startswith("'")
+    assert safe_cell("=1+1") == "=1+1" and safe_cell("벨\x07") == "벨"
     assert safe_cell("hello") == "hello" and safe_cell(3) == 3 and safe_cell("") == ""
 
 

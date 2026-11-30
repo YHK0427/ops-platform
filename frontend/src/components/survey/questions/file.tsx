@@ -9,6 +9,14 @@ import {
 type Accept = "ANY" | "IMAGE" | "PDF";
 const ACCEPT_ATTR: Record<Accept, string | undefined> = { ANY: undefined, IMAGE: "image/png,image/jpeg,image/gif,image/webp", PDF: "application/pdf" };
 const HARD_MAX_MB = 50;
+/** 서버 _BLOCKED_EXT 와 같은 목록 — 다 올린 뒤에 거절되지 않게 화면에서 먼저 거른다 (바이트 검사는 서버 몫) */
+const BLOCKED_EXT = /\.(exe|bat|cmd|msi|sh|ps1|apk|dll|js|vbs|scr|com|jar|hta|pif|cpl|wsf|lnk|reg|msp|jse)$/i;
+function typeError(f: File, accept: Accept): string | undefined {
+    if (BLOCKED_EXT.test(f.name)) return `${f.name}: 올릴 수 없는 파일 형식이에요.`;
+    const ok = ACCEPT_ATTR[accept]?.split(",");
+    if (ok && f.type && !ok.includes(f.type)) return `${f.name}: ${accept === "IMAGE" ? "이미지만" : "PDF만"} 올릴 수 있어요.`;
+    return undefined;
+}
 
 export function Editor({ q, onChange }: EditorProps) {
     const set = cfgSetter(q, onChange);
@@ -49,6 +57,8 @@ export function Answer({ q, value, onChange, error }: AnswerProps) {
             for (const f of Array.from(files)) {
                 if (maxFiles !== null && cur.length >= maxFiles) { setLocalErr(`파일은 최대 ${maxFiles}개까지 올릴 수 있어요.`); break; }
                 if (f.size > maxMb * 1024 * 1024) { setLocalErr(`${f.name}: 파일은 ${maxMb}MB 이하만 가능해요.`); continue; }
+                const bad = typeError(f, q.config.accept ?? "ANY");
+                if (bad) { setLocalErr(bad); continue; }
                 try {
                     const r = await upload(q.id, f);
                     setNames((n) => ({ ...n, [r.id]: r.name }));

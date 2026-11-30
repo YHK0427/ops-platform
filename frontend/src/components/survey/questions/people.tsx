@@ -243,8 +243,8 @@ export function Answer({ q, value, onChange, candidates = [], error }: AnswerPro
                         <li key={id}>
                             <button type="button" onClick={() => set(ids.filter((x) => x !== id))}
                                 className="inline-flex min-h-[44px] items-center gap-1 rounded-full bg-[var(--color-accent)] px-3 text-sm text-white"
-                                aria-label={`${byId.get(id) ?? id} 빼기`}>
-                                {byId.get(id) ?? id}<X className="h-4 w-4" />
+                                aria-label={`${byId.get(id) ?? "목록에서 빠진 사람"} 빼기`}>
+                                {byId.get(id) ?? "목록에서 빠진 사람"}<X className="h-4 w-4" />
                             </button>
                         </li>
                     ))}

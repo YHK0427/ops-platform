@@ -42,6 +42,17 @@ def _cell(q, a, mn, un):
     return safe_cell(answer_text(q, a, mn, un)) or None
 
 
+def as_text(wb):
+    """= + - @ 로 시작하는 답도 글자 그대로 보이게 — openpyxl 은 '=' 로 시작하는 글을 수식으로 쓰므로
+    글자 칸(s)으로 되돌리고 quotePrefix 를 켠다 (엑셀에서 칸을 고쳐도 수식으로 안 바뀐다)."""
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for c in row:
+                if isinstance(c.value, str) and c.value[:1] in ("=", "+", "-", "@"):
+                    c.data_type = "s"
+                    c.quotePrefix = True
+
+
 def _qtitle(i, q):
     return f"{i}. {q.get('title') or '제목 없는 질문'}" + (" (지운 질문)" if q.get("hidden") else "")
 
@@ -166,4 +177,5 @@ def build_workbook(*, title: str, schema: dict, anonymity: str, rows: list[dict]
     _fit(ws)
     ws.freeze_panes = "B2"
     ws.auto_filter.ref = ws.dimensions
+    as_text(wb)
     return wb

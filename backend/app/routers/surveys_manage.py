@@ -8,6 +8,7 @@ import random
 import secrets
 import uuid
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from email.utils import formatdate
 from typing import Optional
 from urllib.parse import quote
@@ -127,10 +128,25 @@ def _picked(answers, ref) -> bool:
                                     or oid in (v.get("order") or []))
 
 
-async def _affected(db, sid, change, total) -> int:
-    if change.kind in ("question_removed", "made_required", "count_reduced", "option_removed"):
-        rows = (await db.execute(select(SurveyResponse.answers).where(SurveyResponse.survey_id == sid))).scalars().all()
+async def _affected(db, s: Survey, change, total, new_set, new_schema) -> int:
+    """확인 창에 보일 인원. 지우기·개수 줄이기 = 그 질문/선택지에 답한 수, 필수로 = 이미 낸 수,
+    마감 앞당기기 = 아직 안 낸 수, 대상 줄이기 = 빠지는 사람 수(이름은 detail["dropped"])."""
+    if change.kind in ("question_removed", "count_reduced", "option_removed"):
+        rows = (await db.execute(select(SurveyResponse.answers).where(SurveyResponse.survey_id == s.id))).scalars().all()
         return sum(_picked(a, change.ref) for a in rows)
+    if change.kind == "closes_earlier":
+        return len(await _nonrespondents(db, s, await _responses(db, s.id)))
+    if change.kind == "audience_reduced":
+        old = (s.snapshot or {}).get("audience") or {}
+        new = (await build_snapshot(db, SimpleNamespace(
+            cohort_id=s.cohort_id, schema=new_schema, audience=new_set["audience"],
+            audience_member_ids=new_set.get("audience_member_ids"), audience_user_ids=new_set.get("audience_user_ids"))))["audience"]
+        mm = sorted(set(old.get("member_ids") or []) - set(new["member_ids"]))
+        uu = sorted(set(old.get("user_ids") or []) - set(new["user_ids"]))
+        names = list((await db.execute(select(Member.name).where(Member.id.in_(mm)))).scalars().all()) if mm else []
+        names += list((await db.execute(select(User.display_name).where(User.id.in_(uu)))).scalars().all()) if uu else []
+        change.detail["dropped"] = names[:10]
+        return len(mm) + len(uu)
     return total
 
 
@@ -252,6 +268,14 @@ async def _check_counts(db, survey, snap) -> tuple[list[str], list[str]]:
             errs.append(f"'{name}': 후보가 {len(cands)}명이라 본인을 빼면 {max(len(cands) - 1, 0)}명뿐이에요. {n}명을 고를 수 없어요."
                         if excl else f"'{name}': 후보가 {len(cands)}명뿐이라 {n}명을 고를 수 없어요.")
     return warnings, errs
+
+
+async def teams_changed(db, s: Survey) -> bool:
+    """시작 때 고정한 팀 구성이 지금 세션 팀과 다른가 — 운영진에게 '팀 구성이 바뀌었어요' 안내용."""
+    teams = (s.snapshot or {}).get("teams")
+    if not teams or s.status not in ("OPEN", "PAUSED", "SCHEDULED") or s.deleted_at:
+        return False
+    return (await build_snapshot(db, s)).get("teams") != teams
 
 
 async def refresh_snapshot_of(db, s: Survey, total: int) -> None:
@@ -409,7 +433,7 @@ async def get_survey(sid: int, request: Request, db: AsyncSession = Depends(get_
     me = await resolve_current_user_row(db, user)
     d = _out(s)
     d.update(snapshot=s.snapshot, deleted_at=s.deleted_at, guest_uploads_blocked=s.guest_uploads_blocked,
-             response_count=await _resp_count(db, sid),
+             response_count=await _resp_count(db, sid), teams_changed=await teams_changed(db, s),
              editors=await _editors(request, sid, f"survey_edit:{sid}:{me.id if me else ''}"))
     return json.loads(json.dumps(d, default=str))
 
@@ -435,16 +459,18 @@ async def save_survey(sid: int, body: SurveySave, request: Request, db: AsyncSes
     if total:
         old_set = _cmp_settings({**{k: getattr(s, k) for k in _SETTING_KEYS}, "team_session_id": s.team_session_id,
                                  "closes_at": s.closes_at})
-        needs, blocked = classify(s.schema or {}, new_schema, old_set, _cmp_settings(new_set))
+        rows = (await db.execute(select(SurveyResponse.answers).where(SurveyResponse.survey_id == sid))).scalars().all()
+        answered = {qid for a in rows for qid in (a or {}) if _picked(a, qid)}
+        needs, blocked = classify(s.schema or {}, new_schema, old_set, _cmp_settings(new_set), answered)
         if blocked:
             return _conflict({"blocked": [{"kind": c.kind, "ref": c.ref, "detail": c.detail} for c in blocked]}, 422)
         have = {(a.get("kind"), a.get("ref")) for a in body.acks}
         missing = [c for c in needs if (c.kind, c.ref) not in have]
         if missing:
             return _conflict({"needs_ack": [
-                {"kind": c.kind, "ref": c.ref, "detail": c.detail, "affected": await _affected(db, sid, c, total)}
+                {"kind": c.kind, "ref": c.ref, "detail": c.detail, "affected": await _affected(db, s, c, total, new_set, new_schema)}
                 for c in missing]}, 409)
-        new_schema = apply_acks(s.schema or {}, new_schema, body.acks)
+        new_schema = apply_acks(s.schema or {}, new_schema, body.acks, answered)
     # "다시 골라주세요" 는 이번 저장에서 확인한 선택지 삭제 · 이름이 바뀐 선택지만
     acked = {a.get("ref") for a in body.acks if a.get("kind") == "option_removed"}
     old_l, new_l = _labels(s.schema), _labels(new_schema)
@@ -646,7 +672,10 @@ async def refresh_snapshot(sid: int, db: AsyncSession = Depends(get_db),
     if s.status == "DRAFT":
         raise HTTPException(400, "작성 중인 설문은 시작할 때 명단을 불러와요")
     # 응답이 있으면 대상 명단·새 질문 후보만 (받은 표가 엉키지 않게 기존 팀·후보는 그대로)
-    await refresh_snapshot_of(db, s, await _resp_count(db, sid))
+    total = await _resp_count(db, sid)
+    if total and await teams_changed(db, s):  # 명세 10장 — 응답이 있으면 팀 다시 불러오기는 막는다
+        raise HTTPException(409, f"응답이 {total}개 있어 팀 구성은 다시 불러올 수 없어요. 받은 표가 엉키지 않게 시작할 때 팀 그대로 가요.")
+    await refresh_snapshot_of(db, s, total)
     await db.commit()
     return {"snapshot": s.snapshot}
 
@@ -693,9 +722,11 @@ class RewardsIn(BaseModel):
     items: list[RewardItem] = Field(min_length=1)
 
 
-async def _responses(db, sid) -> list[SurveyResponse]:
+async def _responses(db, sid, by_time=False) -> list[SurveyResponse]:
+    """by_time = 실명 설문의 제출 순서. 익명은 id(UUID) 순 — 시각 순이면 '응답 N' 번호로 누가 냈는지 짐작돼서."""
+    order = (SurveyResponse.submitted_at, SurveyResponse.id) if by_time else (SurveyResponse.id,)
     return list((await db.execute(select(SurveyResponse).where(SurveyResponse.survey_id == sid)
-                                  .order_by(SurveyResponse.id))).scalars().all())
+                                  .order_by(*order))).scalars().all())
 
 
 async def _nonrespondents(db, s: Survey, rows) -> list[dict]:
@@ -772,10 +803,11 @@ async def responses(sid: int, cursor: int = 0, limit: int = 50, db: AsyncSession
                     cohort_id: int = Depends(get_current_cohort_id), _=Depends(require_staff_or_viewer)):
     s = await _get(db, cohort_id, sid)
     limit, cursor = max(1, min(limit, 200)), max(cursor, 0)
-    rows = list((await db.execute(select(SurveyResponse).where(SurveyResponse.survey_id == sid)
-                                  .order_by(SurveyResponse.id).offset(cursor).limit(limit + 1))).scalars().all())
-    more, rows = len(rows) > limit, rows[:limit]
     named = s.anonymity == "NAMED"
+    order = (SurveyResponse.submitted_at, SurveyResponse.id) if named else (SurveyResponse.id,)  # _responses 와 같은 이유
+    rows = list((await db.execute(select(SurveyResponse).where(SurveyResponse.survey_id == sid)
+                                  .order_by(*order).offset(cursor).limit(limit + 1))).scalars().all())
+    more, rows = len(rows) > limit, rows[:limit]
     mn, un = await _names(db, cohort_id, rows, with_respondents=named)
     out = []
     for i, r in enumerate(rows):
@@ -871,7 +903,7 @@ async def export_xlsx(sid: int, db: AsyncSession = Depends(get_db), cohort_id: i
     from app.services.survey_export import build_workbook
 
     s = await _get(db, cohort_id, sid)
-    rows = await _responses(db, sid)
+    rows = await _responses(db, sid, by_time=s.anonymity == "NAMED")  # 엑셀도 제출 순서
     named = s.anonymity == "NAMED"
     mn, un = await _names(db, cohort_id, rows, with_respondents=named)
     tids = {r.team_id for r in rows if r.team_id is not None} | {int(t) for t in ((s.snapshot or {}).get("teams") or {})}
