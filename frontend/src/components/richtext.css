@@ -295,7 +295,7 @@
     border-radius: 10px;
     background: #fff;
     text-decoration: none;
-    max-width: 360px;
+    max-width: min(360px, 100%);
     transition: background 0.15s;
 }
 .rich-content .file-attach:hover {

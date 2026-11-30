@@ -464,7 +464,7 @@ function GenerationTab() {
                 <div className="text-sm text-[var(--color-text-secondary)]">
                     활성 멤버 {totalCount}명 중 {accountCount}명 계정 보유
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                     {accountCount > 0 && (
                         <Dialog open={resetPwOpen} onOpenChange={(v) => { setResetPwOpen(v); if (!v) setNewBulkPw(""); }}>
                             <DialogTrigger asChild>
@@ -745,7 +745,7 @@ export default function AdminUsers() {
                 title="관리자"
                 subtitle="사용자 및 기수 계정을 관리합니다"
                 actions={
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
                         {currentUser?.role === "admin" && <SemesterResetButton />}
                         {currentUser?.role === "admin" && <TotpSetupDialog />}
                         {tab === "users" && <CreateUserDialog />}

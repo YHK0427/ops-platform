@@ -68,7 +68,7 @@ export function TypeButton({ value, onPick, mobile, className }: {
     return (
         <Popover open={open} onOpenChange={setOpen}>
             <PopoverTrigger asChild>{btn}</PopoverTrigger>
-            <PopoverContent align="end" collisionPadding={12} className="max-h-[min(70vh,var(--radix-popover-content-available-height))] w-[340px] overflow-y-auto p-2">
+            <PopoverContent align="end" collisionPadding={12} className="max-h-[min(70vh,var(--radix-popover-content-available-height))] w-[min(340px,calc(100vw-24px))] overflow-y-auto p-2">
                 <TypeList value={value} onPick={pick} />
             </PopoverContent>
         </Popover>

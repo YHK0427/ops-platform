@@ -52,7 +52,7 @@ export default function LiveFeedbackPresent() {
     return (
         <div className="h-[100dvh] flex flex-col bg-gray-900 text-white">
             {/* 상단 바 */}
-            <header className="shrink-0 flex items-center justify-between gap-4 px-6 py-4 border-b border-white/10">
+            <header className="shrink-0 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 sm:px-6 py-3 sm:py-4 border-b border-white/10">
                 <div className="flex items-center gap-3 min-w-0">
                     <span className="text-sm text-gray-400 truncate">{board?.title}</span>
                     <span className={cn("inline-flex items-center gap-1 text-xs", connected ? "text-emerald-400" : "text-gray-500")}>
@@ -60,13 +60,13 @@ export default function LiveFeedbackPresent() {
                         {connected ? "실시간" : "연결 중"}
                     </span>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
                     {presenters.length > 0 && (
                         <>
                             <button onClick={prev} className="p-2 rounded-lg hover:bg-white/10" aria-label="이전 발표자"><ChevronLeft className="w-5 h-5" /></button>
                             <Select value={current ? String(current.presenter_member_id) : undefined}
                                 onValueChange={(v) => setIdx(presenters.findIndex((p) => p.presenter_member_id === Number(v)))}>
-                                <SelectTrigger className="w-44 bg-white/10 border-white/15 text-white"><SelectValue placeholder="발표자" /></SelectTrigger>
+                                <SelectTrigger className="w-44 max-w-full bg-white/10 border-white/15 text-white"><SelectValue placeholder="발표자" /></SelectTrigger>
                                 <SelectContent>
                                     {presenters.map((p) => (
                                         <SelectItem key={p.presenter_member_id} value={String(p.presenter_member_id)}>
@@ -97,22 +97,22 @@ export default function LiveFeedbackPresent() {
             {/* 발표자 이름 */}
             {current ? (
                 <>
-                    <div className="shrink-0 px-8 pt-6 pb-3">
-                        <div className="flex items-baseline gap-3">
+                    <div className="shrink-0 px-4 sm:px-8 pt-4 sm:pt-6 pb-3">
+                        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 [overflow-wrap:anywhere]">
                             {current.group_num != null && <span className="text-lg font-bold text-rose-400">{current.group_num}분반</span>}
                             {current.team_name && <span className="text-lg font-bold text-rose-400">{current.team_name}</span>}
-                            <h1 className="text-4xl font-extrabold">{current.name}</h1>
+                            <h1 className="text-3xl sm:text-4xl font-extrabold">{current.name}</h1>
                             {current.member_names && <span className="text-lg text-gray-400">{current.member_names.join(", ")}</span>}
                             <span className="text-lg text-gray-500">{list.length}개 피드백</span>
                         </div>
                     </div>
 
                     {/* 피드백 그리드 */}
-                    <div className="flex-1 overflow-y-auto px-8 pb-8">
+                    <div className="flex-1 overflow-y-auto px-4 sm:px-8 pb-8">
                         {list.length === 0 ? (
                             <div className="h-full flex items-center justify-center text-gray-600 text-lg">아직 피드백이 없습니다</div>
                         ) : (
-                            <div className="gap-4" style={{ columnCount: cols, columnGap: "1rem" }}>
+                            <div className="gap-4" style={{ columns: `${cols} 12rem`, columnGap: "1rem" }}>
                                 {list.map((post) => <PresentCard key={post.id} post={post} categories={categories} applyAnon={applyAnon} />)}
                             </div>
                         )}

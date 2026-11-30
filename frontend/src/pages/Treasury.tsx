@@ -186,12 +186,12 @@ export default function Treasury() {
                         </div>
 
                         {/* Tab Buttons + Action Buttons (PC) */}
-                        <div className="flex items-center gap-1 border-b border-[var(--color-border)] overflow-x-auto">
+                        <div className="flex flex-wrap items-center gap-x-0.5 border-b border-[var(--color-border)]">
                             {tabs.map(t => (
                                 <button
                                     key={t.key}
                                     onClick={() => setTab(t.key)}
-                                    className={`px-3 md:px-4 py-2 text-xs md:text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
+                                    className={`px-2.5 md:px-4 py-2 text-xs md:text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
                                         tab === t.key
                                             ? "border-[var(--color-accent)] text-[var(--color-accent)]"
                                             : "border-transparent text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"

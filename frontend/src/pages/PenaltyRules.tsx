@@ -66,7 +66,7 @@ export default function PenaltyRules() {
                 title="벌점 규칙"
                 subtitle="정산·벌점 부여·위험 표시에 쓰는 기준 (이 기수만)"
                 actions={canEdit ? (
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                         <Button variant="outline" size="sm" disabled={saving || JSON.stringify(draft) === JSON.stringify(d)}
                             onClick={() => setDraft(structuredClone(d))}>
                             <RotateCcw className="w-3.5 h-3.5 mr-1.5" />기본값으로
@@ -104,7 +104,7 @@ export default function PenaltyRules() {
                             {ATTENDANCE_RULE_KEYS.map((k) => (
                                 <div key={k} className="py-3 first:pt-0 last:pb-0 grid grid-cols-1 sm:grid-cols-[120px_1fr] gap-2 sm:gap-4 sm:items-center">
                                     <p className="text-sm font-semibold text-[var(--color-text-primary)]">{ATTENDANCE_RULE_LABEL[k].short}</p>
-                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-4">
+                                    <div className="min-w-0 grid grid-cols-[repeat(auto-fit,minmax(13.5rem,1fr))] gap-2 sm:gap-4">
                                         {EXCUSE_KEYS.map((e) => (
                                             <div key={e} className="flex items-center gap-2 sm:block">
                                                 <p className="w-20 sm:w-auto shrink-0 text-xs text-[var(--color-text-muted)] sm:mb-1">{EXCUSE_FULL[e] ?? EXCUSE_LABEL[e].short}</p>
@@ -120,7 +120,7 @@ export default function PenaltyRules() {
 
                     {/* 과제 */}
                     <Section title="과제 벌점" desc="과제·리뷰·피드백은 하나라도 미제출이면 한 번만 매겨요. 공결이면 면제.">
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
+                        <div className="grid grid-cols-[repeat(auto-fit,minmax(13.5rem,1fr))] gap-3 sm:gap-4">
                             {([
                                 ["ppt_email_late", "PPT 이메일 지연 제출"],
                                 ["ppt_email_missing", "PPT 이메일 미제출"],

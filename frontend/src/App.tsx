@@ -207,7 +207,7 @@ function DashboardLayout() {
   return (
     <div className="flex h-screen overflow-hidden">
       <Sidebar />
-      <div className="flex-1 flex flex-col min-w-0 overflow-auto pt-[45px] md:pt-0">
+      <div className="flex-1 flex flex-col min-w-0 overflow-auto pt-[45px] lg:pt-0">
         <CohortGate>
           <PatchNoteModal side="staff" />
           {/* 본문만 로딩 — 바깥 Suspense 로 올라가면 사이드바까지 통째로 사라진다 */}

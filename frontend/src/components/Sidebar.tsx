@@ -375,7 +375,7 @@ export function Sidebar() {
     return (
         <>
             {/* Mobile top bar - only visible on mobile */}
-            <div className="fixed top-0 left-0 right-0 z-30 md:hidden bg-white/80 backdrop-blur-xl border-b border-[var(--color-border-subtle)]">
+            <div className="fixed top-0 left-0 right-0 z-30 lg:hidden bg-white/80 backdrop-blur-xl border-b border-[var(--color-border-subtle)]">
                 <div className="flex items-center gap-3 px-4 py-2.5">
                     <button
                         onClick={() => setMobileOpen(true)}
@@ -390,7 +390,7 @@ export function Sidebar() {
             </div>
 
             {/* Desktop sidebar - hidden on mobile */}
-            <aside className="hidden md:flex flex-col w-56 shrink-0 h-full bg-white/80 backdrop-blur-xl border-r border-[var(--color-border-subtle)]">
+            <aside className="hidden lg:flex flex-col w-56 shrink-0 h-full bg-white/80 backdrop-blur-xl border-r border-[var(--color-border-subtle)]">
                 {/* Logo */}
                 <NavLink to="/dashboard" className="block px-5 py-5 border-b border-[var(--color-border-subtle)] hover:bg-[var(--color-hover)] transition-colors">
                     <span className="text-sm font-bold tracking-widest text-[var(--color-text-secondary)] uppercase">
@@ -403,7 +403,7 @@ export function Sidebar() {
 
             {/* Mobile overlay sidebar */}
             {mobileOpen && (
-                <div className="fixed inset-0 z-40 md:hidden" onClick={() => setMobileOpen(false)}>
+                <div className="fixed inset-0 z-40 lg:hidden" onClick={() => setMobileOpen(false)}>
                     <div className="absolute inset-0 bg-black/40" />
                     <aside
                         className="absolute inset-y-0 left-0 w-64 bg-white/95 backdrop-blur-xl border-r border-[var(--color-border-subtle)] shadow-xl flex flex-col"
