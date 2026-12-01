@@ -24,7 +24,7 @@ def _schema(questions, description=""):
 
 
 def _settings(**kw):
-    return {"audience": "MEMBERS_STAFF", "anonymity": "NAMED", "allow_edit": True, "one_per_person": True,
+    return {"audience": "MEMBERS", "anonymity": "NAMED", "allow_edit": True, "one_per_person": True,
             "remind_hours": 3, "show_progress": True, "shuffle_questions": False,
             "confirm_message": "응답 고마워요!", **kw}
 

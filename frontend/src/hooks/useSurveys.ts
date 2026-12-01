@@ -230,15 +230,15 @@ export function useCancelReward(id: number) {
 
 // ── 기수원·운영진(응답자) ─────────────────────────────────────────────────
 
-export function useMySurveys() {
-    return useQuery({
-        queryKey: surveyKeys.mine(),
-        queryFn: async () => (await memberApi.get<MySurveyList>("/surveys/me")).data,
-    });
-}
-
 /** staff: 운영진 계정으로 응답 (같은 /surveys/me API, 토큰만 다르다) */
 const respondentApi = (staff?: boolean) => (staff ? api : memberApi);
+
+export function useMySurveys(staff = false) {
+    return useQuery({
+        queryKey: [...surveyKeys.mine(), staff ? "staff" : "member"],
+        queryFn: async () => (await respondentApi(staff).get<MySurveyList>("/surveys/me")).data,
+    });
+}
 
 export function useMySurvey(id: number | undefined, staff = false) {
     return useQuery({

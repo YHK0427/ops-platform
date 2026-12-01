@@ -24,6 +24,7 @@ import { evictionLevel } from "@/lib/penaltyRules";
 import { usePenaltyRules } from "@/hooks/usePenaltyRules";
 import { toast } from "sonner";
 import { ExcuseInbox } from "@/components/ExcuseInbox";
+import { StaffSurveyBanner } from "@/components/StaffSurveyBanner";
 import { useAuth } from "@/context/AuthContext";
 
 function NaverSessionCard({ naverStatus }: { naverStatus: any }) {
@@ -308,6 +309,9 @@ export default function Dashboard() {
             />
 
             <div className="flex-1 overflow-y-auto p-3 md:p-6 space-y-4 md:space-y-8">
+                {/* 운영진이 대상인 설문 — 있을 때만 */}
+                <StaffSurveyBanner />
+
                 {/* 1. Naver Session Card */}
                 <NaverSessionCard naverStatus={naverStatus} />
 

@@ -100,9 +100,9 @@ export function SettingsSheet({ open, onOpenChange, mobile, settings: s, schema,
         : opensAt && new Date(s.closes_at) <= new Date(opensAt) ? "마감이 시작 예약보다 앞이에요" : "";
     const strict = s.anonymity === "ANON_STRICT";
     const radios: [Audience, string, string?][] = [
-        ["MEMBERS_STAFF", "기수원 + 운영진", "기본"],
+        ["MEMBERS", "기수원만", "기본"],
+        ["MEMBERS_STAFF", "기수원 + 운영진", "운영진 대시보드에도 떠요"],
         ["ANYONE", "링크 있는 누구나", people ? "사람 고르기 질문이 있어 못 골라요" : "계정 없어도 됨"],
-        ["MEMBERS", "기수원만"],
         ["SELECTED", "고른 사람만", "명단에서 체크"],
     ];
     const picked = new Set(s.audience_member_ids);

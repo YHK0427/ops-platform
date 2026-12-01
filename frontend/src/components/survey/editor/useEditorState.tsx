@@ -100,10 +100,10 @@ function dropDeadGotos(s: SurveySchema): SurveySchema {
 export const hasPeopleQuestion = (s: SurveySchema) =>
     s.pages.some((p) => p.questions.some((q) => q.type === "people" || (q.type === "rank" && !!q.config.people_source)));
 
-/** 사람 고르기가 생기면 "링크 있는 누구나" → 기수원+운영진 (기수원 이름이 밖에 보이지 않게) */
+/** 사람 고르기가 생기면 "링크 있는 누구나" → 기수원만 (기수원 이름이 밖에 보이지 않게) */
 function guardAudience(d: EditorDoc): EditorDoc {
     return d.settings.audience === "ANYONE" && hasPeopleQuestion(d.schema)
-        ? { ...d, settings: { ...d.settings, audience: "MEMBERS_STAFF" } } : d;
+        ? { ...d, settings: { ...d.settings, audience: "MEMBERS" } } : d;
 }
 
 export function reduce(doc: EditorDoc, a: EditorAction): EditorDoc {

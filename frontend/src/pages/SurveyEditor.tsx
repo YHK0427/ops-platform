@@ -447,8 +447,8 @@ function EditorScreen({ survey, offline, onReload }: { survey: Survey; offline: 
     // 사람 고르기가 생겨 "링크 있는 누구나"가 자동으로 바뀌면 알린다 (useEditorState 가 바꾼다)
     const prevAud = useRef(doc.settings.audience);
     useEffect(() => {
-        if (prevAud.current === "ANYONE" && doc.settings.audience === "MEMBERS_STAFF" && hasPeopleQuestion(doc.schema)) {
-            toast("대상을 '기수원+운영진'으로 바꿨어요", { description: "사람 고르기 질문이 있으면 기수원 이름이 밖에 보여서 로그인한 사람만 받아요" });
+        if (prevAud.current === "ANYONE" && doc.settings.audience === "MEMBERS" && hasPeopleQuestion(doc.schema)) {
+            toast("대상을 '기수원만'으로 바꿨어요", { description: "사람 고르기 질문이 있으면 기수원 이름이 밖에 보여서 로그인한 사람만 받아요" });
         }
         prevAud.current = doc.settings.audience;
     }, [doc.settings.audience, doc.schema]);

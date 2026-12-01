@@ -198,6 +198,7 @@ export interface MySurveyItem {
     closes_at: string | null;
     answered: boolean;
     anonymity: Anonymity;
+    audience: Audience;
     allow_edit: boolean;
     question_count: number;
     /** 팀별 설문이면 내 팀 이름 */

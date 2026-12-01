@@ -4,7 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class SurveySettings(BaseModel):
-    audience: Literal["MEMBERS_STAFF", "MEMBERS", "ANYONE", "SELECTED"] = "MEMBERS_STAFF"
+    audience: Literal["MEMBERS_STAFF", "MEMBERS", "ANYONE", "SELECTED"] = "MEMBERS"
     audience_member_ids: list[int] = []
     audience_user_ids: list[int] = []
     anonymity: Literal["NAMED", "ANON", "ANON_STRICT"] = "NAMED"
