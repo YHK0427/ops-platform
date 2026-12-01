@@ -116,7 +116,7 @@ export function SurveyListPanel({ onNew }: { onNew: () => void }) {
                 <div className="flex flex-col items-center gap-3 py-16 text-center text-sm text-gray-400">
                     {filter === "trash" ? "휴지통이 비어 있어요" : !all.length ? (
                         <>
-                            아직 만든 설문이 없어요. 구글폼 대신 여기서 만들고 응답을 모아요.
+                            아직 만든 설문이 없어요.
                             {manage && <button type="button" onClick={onNew}
                                 className="h-10 rounded-xl bg-[var(--color-accent)] px-4 text-sm font-semibold text-white hover:opacity-90">
                                 새 설문 만들기

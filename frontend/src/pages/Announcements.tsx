@@ -164,7 +164,7 @@ export default function Announcements() {
             <PageHeader
                 title={isSurvey ? "설문" : isRes ? "자료실" : "공지/알림"}
                 subtitle={isSurvey
-                    ? "구글폼 대신 여기서 설문을 만들고 응답을 모읍니다"
+                    ? "설문을 만들고 응답을 모읍니다"
                     : isRes
                     ? "규칙·양식처럼 계속 찾아보는 자료를 올립니다. 내용을 고치면 다시 '안 읽음'이 됩니다"
                     : "기수원에게 공지를 올리고 푸시 알림을 보냅니다"}
