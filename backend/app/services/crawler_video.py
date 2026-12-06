@@ -178,7 +178,8 @@ async def _upload_single(page, video_path: str, cafe_title: str) -> str | None:
         raise NaverSessionExpiredError("로그인 페이지 리다이렉트됨 (세션 만료)")
 
     await page.wait_for_load_state("networkidle")
-    await page.locator("textarea[placeholder='제목'],.textarea_input").first.fill(cafe_title)
+    # 2026-12 네이버가 placeholder 를 '제목' → '제목을 입력해주세요' 로 바꾸고 클래스도 지워 정확일치가 깨졌다
+    await page.locator("textarea[placeholder*='제목'],.textarea_input").first.fill(cafe_title)
 
     # 영상 업로드 중 네이버가 돌려준 오류 응답 — 화면 문구만 보면 무슨 일인지 모른 채 시간초과로 끝난다
     net_errors: list[str] = []
