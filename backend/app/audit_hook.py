@@ -16,7 +16,8 @@ from app.audit_context import get_actor_label, get_actor_username, get_actor_rol
 # 감사에 넣으면 기록 한 줄이 또 기록을 낳아 무한히 불어난다.
 # survey_responses/survey_files: 감사 로그가 응답자(actor)와 답을 한 행에 묶어 익명을 깨므로 제외
 # survey_participations: 제출마다 이름이 든 행이 텔레그램 알림으로 나가 시끄럽고, 제출 시각을 남겨 완전 익명을 흐린다
-_EXCLUDED_TABLES = {"audit_logs", "access_logs", "survey_responses", "survey_files", "survey_participations"}
+# infra_snapshots: 워커가 1분마다 쓰는 서버 지표 — 활동 로그를 하루 1,440건씩 덮어 사람이 한 일이 안 보인다
+_EXCLUDED_TABLES = {"audit_logs", "access_logs", "survey_responses", "survey_files", "survey_participations", "infra_snapshots"}
 # 감사 로그는 텔레그램 채널로도 나간다. 값 자체가 열쇠인 컬럼은 전부 여기 넣어야 한다.
 # endpoint/p256dh/auth 는 웹푸시 구독 비밀키다 — 이 셋이면 그 사람 폰으로 임의 알림을
 # 보낼 수 있다(실제로 평문으로 쌓이고 있었다).
