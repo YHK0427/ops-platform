@@ -133,12 +133,17 @@ export function PostTab() {
                 <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-sm">
                     <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                     <div className="text-amber-900 [word-break:keep-all]">
-                        <p className="font-bold">네이버 세션이 없어 스캔 결과를 믿을 수 없습니다</p>
+                        <p className="font-bold">
+                            {naverSession?.error
+                                ? `네이버 카페 글을 읽지 못해 스캔 결과를 믿을 수 없습니다 (${naverSession.error})`
+                                : "네이버 세션이 없어 스캔 결과를 믿을 수 없습니다"}
+                        </p>
                         <p className="text-amber-800/90 mt-0.5 text-[13px]">
                             리뷰·PPT는 일부만 잡힐 수 있고, <b>댓글 피드백은 아예 감지되지 않습니다</b>
-                            (영상 게시글의 댓글을 열어봐야 하는데 로그인이 필요함).
-                            대시보드에서 <b>네이버 로그인</b>을 먼저 하세요 — 안 하면 제출한 사람도
-                            미제출로 남습니다.
+                            (영상 게시글의 댓글을 열어봐야 함).
+                            {naverSession?.error
+                                ? <> 로그인은 살아 있어서 재로그인으로는 해결되지 않습니다 — <b>개발 담당자에게 알려주세요</b>.</>
+                                : <> 대시보드에서 <b>네이버 로그인</b>을 먼저 하세요 — 안 하면 제출한 사람도 미제출로 남습니다.</>}
                         </p>
                     </div>
                 </div>

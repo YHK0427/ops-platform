@@ -69,10 +69,21 @@ def _build_requests_session(storage_json: dict) -> requests.Session:
     """storage_json(Playwright format) -> requests.Session"""
     session = requests.Session()
     
-    # 헤더 설정
+    # 헤더 설정 — 2026-12-10 부터 글 본문 API(article.cafe.naver.com/gw)가 브라우저답지 않은
+    # 요청을 로그인 쿠키가 있어도 403(빈 본문)으로 막는다. 실제 Chrome 이 보내는 헤더 세트를 같이 보낸다.
+    # 헤더 하나로 갈리지 않고 여러 개를 합쳐 판정하므로 세트로 유지한다.
     session.headers.update({
-        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
+        "sec-ch-ua": '"Chromium";v="142", "Google Chrome";v="142", "Not_A Brand";v="99"',
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": '"Windows"',
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "ko-KR,ko;q=0.9",
+        "Origin": "https://cafe.naver.com",
         "Referer": "https://cafe.naver.com/",
+        "Sec-Fetch-Site": "same-site",
+        "Sec-Fetch-Mode": "cors",
+        "Sec-Fetch-Dest": "empty",
         "X-Cafe-Product": "pc",
     })
 

@@ -16,6 +16,8 @@ export interface NaverSessionStatus {
     expires_hint?: string;
     // 워커가 네이버에 실제로 확인한 결과. null 이면 이 세션은 아직 확인 전.
     alive?: boolean | null;
+    // 로그인은 됐는데 카페 글을 못 읽은 사유. 있으면 재로그인으로 안 풀리는 문제.
+    error?: string | null;
     nick?: string | null;
     level_name?: string | null;
     checked_at?: string | null;

@@ -75,7 +75,7 @@ async def get_naver_session_status(
     if raw:
         st = json.loads(raw)
         if st.get("session_id") == session.id:
-            checked = {k: st.get(k) for k in ("alive", "nick", "level_name", "checked_at")}
+            checked = {k: st.get(k) for k in ("alive", "error", "nick", "level_name", "checked_at")}
 
     return NaverSessionStatus(
         is_valid=True,

@@ -8,6 +8,7 @@ class NaverSessionStatus(BaseModel):
     expires_hint: Optional[datetime]
     # 워커 헬스체크가 네이버에 실제로 물어본 결과. None 이면 이 세션은 아직 확인 전.
     alive: Optional[bool] = None
+    error: Optional[str] = None  # 로그인은 됐는데 카페 글을 못 읽은 사유 — 재로그인으로 안 풀림
     nick: Optional[str] = None
     level_name: Optional[str] = None
     checked_at: Optional[datetime] = None

@@ -405,12 +405,14 @@ async def _naver_auto_login(redis, reason: str):
     return result
 
 
-async def _record_naver_status(redis, session_id: int, alive: bool, user: dict | None = None) -> None:
-    """헬스체크 결과를 대시보드가 읽도록 남긴다. session_id 로 어느 세션의 결과인지 묶는다."""
+async def _record_naver_status(redis, session_id: int, alive: bool, user: dict | None = None, error: str | None = None) -> None:
+    """헬스체크 결과를 대시보드가 읽도록 남긴다. session_id 로 어느 세션의 결과인지 묶는다.
+    error: 로그아웃은 아닌데 카페 글을 못 읽은 경우의 사유 (재로그인으로 안 풀림)."""
     user = user or {}
     await redis.set(NAVER_STATUS_KEY, json.dumps({
         "session_id": session_id,
         "alive": alive,
+        "error": error,
         "nick": user.get("nick"),
         "level_name": user.get("memberLevelName"),
         "checked_at": datetime.now(timezone.utc).isoformat(),
@@ -455,6 +457,11 @@ async def task_naver_health_check(ctx):
         await _record_naver_status(redis, session_id, False)
         return await _naver_auto_login(redis, "네이버 세션 만료")
     except Exception as e:
+        # 403 같은 실패를 기록하지 않으면 대시보드에 마지막 '정상'이 그대로 남는다.
+        if session_id is not None:
+            code = getattr(getattr(e, "response", None), "status_code", None)
+            await _record_naver_status(redis, session_id, False,
+                                       error=f"카페 글 조회 실패 (HTTP {code})" if code else "카페 글 조회 실패")
         logger.error(f"네이버 세션 체크 실패: {e}", exc_info=True)
         raise
 

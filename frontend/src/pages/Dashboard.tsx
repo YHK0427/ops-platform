@@ -118,7 +118,9 @@ function NaverSessionCard({ naverStatus }: { naverStatus: any }) {
                                         ? `로그인됨 · ${who} · ${at} 확인`
                                         : pending
                                             ? "로그인 확인 중..."
-                                            : "로그아웃됨 — 재로그인이 필요합니다"}
+                                            : naverStatus?.error
+                                                ? `${naverStatus.error} · ${at} 확인 — 재로그인으로는 해결되지 않습니다. 개발 담당자에게 알려주세요`
+                                                : "로그아웃됨 — 재로그인이 필요합니다"}
                                 </p>
                             );
                         })()}
